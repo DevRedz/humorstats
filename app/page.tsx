@@ -34,6 +34,11 @@ export default async function Home() {
   const latestNewStyleStudyId = newStyleStudies?.[0]?.id ?? null;
   const additionalReports = [
     {
+      title: "HumorLens audience intelligence",
+      description: "Explore evaluation-aware study and audience metrics",
+      href: "/reports/humorlens",
+    },
+    {
       title: "Study detail",
       description: "Review study vote details",
       href: latestStudyId ? `/study/${latestStudyId}/study-detail` : null,
