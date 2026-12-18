@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { StudyLink } from "@/components/humorlens/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 /**
@@ -112,25 +112,34 @@ export function ResearchDesk({ studies, selectedId }: { studies: DeskStudy[]; se
   const recents = recent.filter((id) => id !== selectedId && !pins.includes(id)).map((id) => byId.get(id)).filter((study): study is DeskStudy => Boolean(study)).slice(0, 4);
   const fresh = previousVisit ? studies.filter((study) => study.start && study.start > previousVisit).slice(0, 6) : [];
 
-  if (previousVisit === undefined) return <div className="app-card mt-6 h-[92px] animate-pulse rounded-2xl" aria-busy="true"/>;
+  if (previousVisit === undefined) return <div className="app-card mt-4 h-[52px] animate-pulse rounded-2xl" aria-busy="true"/>;
 
-  return <section className="mt-6 grid gap-3 lg:grid-cols-3" aria-label="Your research desk">
-    <DeskColumn title="★ Pinned studies" empty="Pin a study with ☆ to keep it one click away.">{pinned.map((study) => <DeskLink key={study.id} study={study} active={study.id === selectedId}/>)}</DeskColumn>
-    <DeskColumn title={previousVisit ? `New since ${formatDate(previousVisit)}` : "Welcome to HumorLens"} empty={previousVisit ? "No new studies since your last visit." : "Next time, studies that started after today will show up here."}>{fresh.map((study) => <DeskLink key={study.id} study={study} active={study.id === selectedId} badge="New"/>)}</DeskColumn>
-    <DeskColumn title="Recently viewed" empty="Studies you open will appear here.">{recents.map((study) => <DeskLink key={study.id} study={study} active={false}/>)}</DeskColumn>
-  </section>;
+  // An empty desk is one quiet line, not three empty cards pushing the results down.
+  if (!pinned.length && !fresh.length && !recents.length) {
+    return <section aria-label="Your research desk" className="app-card mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl px-4 py-3 text-sm">
+      <span className="text-xs font-semibold uppercase tracking-wide">Your research desk</span>
+      <span className="app-muted">{previousVisit ? `No new studies since ${formatDate(previousVisit)}. ` : ""}Pin a study with ☆ and it stays one click away; studies you open and new studies since your last visit show up here too.</span>
+    </section>;
+  }
+
+  const columns = [
+    pinned.length > 0 && <DeskColumn key="pinned" title="★ Pinned studies">{pinned.map((study) => <DeskLink key={study.id} study={study} active={study.id === selectedId}/>)}</DeskColumn>,
+    fresh.length > 0 && <DeskColumn key="fresh" title={`New since ${formatDate(previousVisit!)}`}>{fresh.map((study) => <DeskLink key={study.id} study={study} active={study.id === selectedId} badge="New"/>)}</DeskColumn>,
+    recents.length > 0 && <DeskColumn key="recent" title="Recently viewed">{recents.map((study) => <DeskLink key={study.id} study={study} active={false}/>)}</DeskColumn>,
+  ].filter(Boolean);
+  return <section className={`mt-4 grid gap-3 ${columns.length === 3 ? "lg:grid-cols-3" : columns.length === 2 ? "lg:grid-cols-2" : ""}`} aria-label="Your research desk">{columns}</section>;
 }
 
-function DeskColumn({ title, empty, children }: { title: string; empty: string; children: React.ReactNode[] }) {
+function DeskColumn({ title, children }: { title: string; children: React.ReactNode[] }) {
   return <div className="app-card rounded-2xl p-4">
     <p className="text-xs font-semibold uppercase tracking-wide">{title}</p>
-    {children.length ? <ul className="mt-2 space-y-1.5">{children}</ul> : <p className="app-muted mt-2 text-sm">{empty}</p>}
+    <ul className="mt-2 space-y-1.5">{children}</ul>
   </div>;
 }
 
 function DeskLink({ study, active, badge }: { study: DeskStudy; active: boolean; badge?: string }) {
-  return <li><Link href={`/reports/humorlens?studyId=${study.id}#analysis`} className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-black/5 ${active ? "bg-black/5 font-semibold" : ""}`}>
+  return <li><StudyLink studyId={study.id} className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-black/5 ${active ? "bg-black/5 font-semibold" : ""}`}>
     <span className="truncate">{badge && <span className="mr-1.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-900">{badge}</span>}{study.name}<span className="app-muted ml-1.5 text-xs">#{study.id}</span></span>
     <span className="app-muted shrink-0 text-xs">{study.headline ?? study.format}{study.flagged ? " ⚠" : ""}</span>
-  </Link></li>;
+  </StudyLink></li>;
 }

@@ -1,10 +1,12 @@
 import Link from "next/link";
+import { HumorLensNavProvider, PendingDim, QuestionSelect } from "@/components/humorlens/navigation";
+import { StudyList, type StudyListRow } from "@/components/humorlens/study-list";
 import { HumorLensBiasSimulator } from "@/components/humorlens/audience-simulator";
 import { CopyLinkButton, PinButton, ResearchDesk, type DeskStudy } from "@/components/humorlens/research-desk";
 import {
   CaptionTable,
   ClassicComparison,
-  FlagBadges,
+  FindingStrip,
   FormatPill,
   GroupChart,
   Hero,
@@ -35,10 +37,10 @@ import {
   wilsonInterval,
   type StudySummary,
 } from "@/utils/humorlens";
-import { loadCaptionText, loadDemographics, loadStudies, loadStudyEvents, loadStudySummaries, type StudyRow } from "@/utils/humorlens-data";
+import { loadCaptions, loadDemographics, loadStudies, loadStudyEvents, loadStudySummaries, type StudyRow } from "@/utils/humorlens-data";
 import { createClient } from "@/utils/supabase/server";
 
-type QualityFilter = "all" | "clean" | "flagged";
+// q and quality are read by the study list in the browser; the server only needs hidden for the default study.
 type SearchParams = { q?: string; studyId?: string; questionId?: string; quality?: string; hidden?: string };
 
 const CAPTION_ROWS = 60;
@@ -50,8 +52,6 @@ const emptySummary = (studyId: number): StudySummary => ({ studyId, captions: 0,
 
 export default async function HumorLensPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;
-  const search = (params.q ?? "").trim().toLocaleLowerCase();
-  const qualityFilter: QualityFilter = params.quality === "flagged" || params.quality === "clean" ? params.quality : "all";
   const showHidden = params.hidden === "1";
   const supabase = await createClient();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -64,13 +64,6 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
   const flagsFor = (study: StudyRow) => (summaries.available ? reliabilityFlags(getStudyQualityFlags(summaryFor(study.id))) : []);
   const hasData = (study: StudyRow) => !summaries.available || summaryFor(study.id).votes + summaryFor(study.id).views > 0;
   const listed = studies.filter((study) => showHidden || !study.is_hidden);
-  const hiddenCount = studies.length - studies.filter((study) => !study.is_hidden).length;
-  const visible = listed.filter((study) => {
-    if (search && !`${study.id} ${study.slug ?? ""} ${study.description ?? ""} ${formatStudyDisplayName(study)}`.toLocaleLowerCase().includes(search)) return false;
-    if (qualityFilter === "flagged") return flagsFor(study).length > 0;
-    if (qualityFilter === "clean") return flagsFor(study).length === 0;
-    return true;
-  });
   const requestedId = Number(params.studyId);
   const selectedStudy = studies.find((study) => study.id === requestedId) ?? studies.find((study) => study.id === pickDefaultStudyId(listed, flagsFor, hasData));
   const nonHiddenWithData = studies.filter((study) => !study.is_hidden && summaries.available && hasData(study));
@@ -79,13 +72,27 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
     const headline = summaries.available ? headlineRate(summary) : null;
     return { id: study.id, name: formatStudyDisplayName(study), start: study.start_datetime_utc, format: summaries.available ? STUDY_FORMATS[classifyStudyFormat(summary)].label : "", headline: headline?.value != null ? `${Math.round(100 * headline.value)}% ${headline.unit === "views" ? "liked" : "funny"}` : null, flagged: flagsFor(study).length > 0 };
   });
-  const listHref = (overrides: Partial<SearchParams>) => {
-    const next = { q: params.q, quality: qualityFilter === "all" ? undefined : qualityFilter, hidden: showHidden ? "1" : undefined, studyId: selectedStudy ? String(selectedStudy.id) : undefined, ...overrides };
-    return `/reports/humorlens?${new URLSearchParams(Object.entries(next).filter((entry): entry is [string, string] => Boolean(entry[1])))}`;
-  };
+  const listRows: StudyListRow[] = studies.map((study) => {
+    const summary = summaryFor(study.id);
+    const headline = headlineRate(summary);
+    const name = formatStudyDisplayName(study);
+    const date = study.start_datetime_utc ? new Date(study.start_datetime_utc).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : null;
+    const slug = study.slug ? (study.slug.length > 36 ? `${study.slug.slice(0, 36)}…` : study.slug) : null;
+    return {
+      id: study.id, name, hidden: Boolean(study.is_hidden),
+      meta: [`#${study.id}`, date, slug].filter(Boolean).join(" · "),
+      format: summaries.available ? classifyStudyFormat(summary) : null,
+      participants: summaries.available ? summary.participants : null,
+      headline: summaries.available && headline.value !== null ? { value: headline.value, label: headline.label } : null,
+      coverage: summaries.available && summary.participants ? demographicCoverage(summary) : null,
+      flags: summaries.available ? flagsFor(study) : null,
+      searchText: `${study.id} ${study.slug ?? ""} ${study.description ?? ""} ${name}`.toLocaleLowerCase(),
+    };
+  });
 
   // ---- Selected study: only its own events are downloaded --------------------------------------
   let analysisBlock: React.ReactNode = null;
+  let findingBlock: React.ReactNode = null;
   if (selectedStudy) {
     const events = await loadStudyEvents(db, selectedStudy.id);
     const participantIds = [...new Set([...events.navigation.map((row) => row.profile_id), ...events.votes.map((row) => row.profile_id)])];
@@ -128,9 +135,10 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
 
     const captionInputs = [...analysis.byCaption.entries()].map(([mappingId, groups]) => ({ key: String(mappingId), groups }));
     const mappingById = new Map(events.mappings.map((mapping) => [String(mapping.id), mapping]));
-    const captionText = await loadCaptionText(db, [...new Set(events.mappings.map((mapping) => mapping.caption_id))]);
-    const textFor = (key: string) => captionText.get(mappingById.get(key)?.caption_id ?? "") || "Caption text unavailable";
-    const ranked: CaptionView[] = rankCaptionsByAudienceGap(captionInputs, MIN_CAPTION_CELL_DEFAULT).map((caption) => ({ ...caption, text: textFor(caption.key), captionId: mappingById.get(caption.key)?.caption_id ?? "" }));
+    const captionDetails = await loadCaptions(db, [...new Set(events.mappings.map((mapping) => mapping.caption_id))]);
+    const detailsFor = (key: string) => captionDetails.get(mappingById.get(key)?.caption_id ?? "");
+    const textFor = (key: string) => detailsFor(key)?.text || "Caption text unavailable";
+    const ranked: CaptionView[] = rankCaptionsByAudienceGap(captionInputs, MIN_CAPTION_CELL_DEFAULT).map((caption) => ({ ...caption, text: textFor(caption.key), captionId: mappingById.get(caption.key)?.caption_id ?? "", imageUrl: detailsFor(caption.key)?.imageUrl ?? null, imageAlt: detailsFor(caption.key)?.imageAlt ?? null }));
     const splits = ranked.filter((caption) => caption.gap !== null && caption.gap >= 0.2).slice(0, 3);
     const tableGroups = groupViews.filter((group) => !group.isUnknown).slice(0, 6).map((group) => group.name);
     const comparable = ranked.some((caption) => caption.gap !== null);
@@ -144,6 +152,21 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
     });
     const simulatorGroups = groupViews.filter((group) => !group.isUnknown && !group.small).map(({ name, participants, total, positives }) => ({ name, participants, interactions: total, likes: positives }));
     const name = formatStudyDisplayName(selectedStudy);
+    const questionPicker = () => <QuestionSelect questions={demographics.questions} currentId={demographics.question?.id}/>;
+    const comparableGroups = groupViews.filter((group) => !group.isUnknown && !group.small && group.rate !== null).sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0));
+    const toFinding = (group: GroupView | undefined) => group ? { name: group.name, rate: group.rate, participants: group.participants, verdict: group.verdict } : null;
+    findingBlock = <FindingStrip
+      studyId={selectedStudy.id}
+      studyName={name}
+      headline={headline.value === null ? "No responses yet" : `${pct(headline.value)} ${rateLabel}`}
+      participants={summary.participants}
+      trust={{ ok: flags.length === 0, warnings: flags.map((flag) => flag.label) }}
+      question={demographics.question?.question ?? null}
+      questionPicker={questionPicker()}
+      best={toFinding(comparableGroups[0])}
+      worst={toFinding(comparableGroups.at(-1))}
+      topSplit={ranked[0]?.gap != null ? ranked[0] : null}
+    />;
 
     analysisBlock = <>
       <section id="analysis" className="mt-10 scroll-mt-6">
@@ -181,13 +204,7 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
       <section className="mt-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div><p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">Who found it funny?</p><h2 className="mt-1 text-2xl font-semibold">Audiences compared</h2></div>
-          <form action="/reports/humorlens#analysis" className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
-            <input type="hidden" name="studyId" value={selectedStudy.id}/>
-            {qualityFilter !== "all" && <input type="hidden" name="quality" value={qualityFilter}/>}
-            {showHidden && <input type="hidden" name="hidden" value="1"/>}
-            <label className="app-muted min-w-0 flex-1 text-xs sm:flex-none">Compare audiences by<select name="questionId" defaultValue={demographics.question?.id} className="app-button mt-1 block w-full max-w-full rounded-lg px-3 py-2 text-sm text-foreground sm:w-auto">{demographics.questions.map((question) => <option key={question.id} value={question.id}>{question.question}</option>)}</select></label>
-            <button className="app-button app-button-primary rounded-lg px-4 py-2 text-sm font-semibold">Compare</button>
-          </form>
+          <div className="w-full sm:w-auto">{questionPicker()}</div>
         </div>
         {demographics.error && <p className="mt-3 rounded-lg bg-amber-100 p-3 text-sm text-amber-950">Demographic answers could not be loaded: {demographics.error}</p>}
         <div className="mt-4 grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
@@ -196,7 +213,7 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
         </div>
       </section>
 
-      <section className="mt-10">
+      <section id="splits" className="mt-10 scroll-mt-6">
         <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">Captions that split audiences</p>
         <h2 className="mt-1 text-2xl font-semibold">Where audiences disagree most</h2>
         <SplitCaptionCards captions={splits}/>
@@ -214,52 +231,30 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
     </>;
   }
 
-  return <div className="min-h-screen bg-background"><TopNavbar/><main className="page-shell mx-auto max-w-7xl px-5 py-8">
+  return <div className="min-h-screen bg-background"><TopNavbar/><HumorLensNavProvider><main className="page-shell mx-auto max-w-7xl px-5 py-6">
     <Link href="/" className="app-muted text-sm hover:underline">← Dashboard</Link>
-    <div className="mt-4">
+    <div className="mt-3">
       <Hero
         studiesWithData={summaries.available ? nonHiddenWithData.length : null}
         votes={summaries.available ? nonHiddenWithData.reduce((sum, study) => sum + summaryFor(study.id).votes, 0) : null}
         views={summaries.available ? nonHiddenWithData.reduce((sum, study) => sum + summaryFor(study.id).views, 0) : null}
         actions={<>
-          <a href="#study-list" className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-indigo-950 shadow hover:bg-amber-100">Browse studies</a>
-          {selectedStudy && <a href="#analysis" className="rounded-xl border border-white/40 px-4 py-2 text-sm font-semibold text-white hover:bg-white/10">Jump to analysis</a>}
-          <a href="#whats-different" className="rounded-xl border border-white/40 px-4 py-2 text-sm font-semibold text-white hover:bg-white/10">What’s new vs classic reports</a>
+          {selectedStudy && <a href="#analysis" className="rounded-lg bg-white px-3 py-1.5 text-sm font-semibold text-indigo-950 shadow hover:bg-amber-100">Full analysis</a>}
+          <a href="#study-list" className="rounded-lg border border-white/40 px-3 py-1.5 text-sm font-semibold text-white hover:bg-white/10">Change study</a>
+          <a href="#whats-different" className="rounded-lg border border-white/40 px-3 py-1.5 text-sm font-semibold text-white hover:bg-white/10">What’s new vs classic reports</a>
         </>}
       />
     </div>
+
+    {findingBlock && <PendingDim>{findingBlock}</PendingDim>}
 
     <ResearchDesk studies={deskStudies} selectedId={selectedStudy?.id}/>
 
     {!summaries.available && <p className="mt-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"><strong>Study totals are switched off.</strong> Run <code>supabase/humorlens_study_summary.sql</code> once in the Supabase SQL editor to see participants, formats and quality warnings for every study. The selected study below is still fully analyzed. <span className="opacity-70">({summaries.error})</span></p>}
 
-    <section id="study-list" className="app-panel mt-6 scroll-mt-6 rounded-2xl p-5">
-      <div className="flex flex-wrap items-end justify-between gap-3"><h2 className="text-xl font-semibold">Studies</h2><p className="app-muted text-xs">Showing {visible.length} of {listed.length}{!showHidden && hiddenCount ? ` · ${hiddenCount} hidden/test studies not shown` : ""}</p></div>
-      <form action="/reports/humorlens#study-list" className="mt-3 grid gap-3 sm:grid-cols-[1fr_200px_auto_auto]">
-        <label className="text-sm">Search by name or ID<input name="q" defaultValue={params.q} placeholder="e.g. sad girl, extra credit, 95" className="app-button mt-1 block w-full rounded-lg px-3 py-2 text-sm"/></label>
-        <label className="text-sm">Data quality<select name="quality" defaultValue={qualityFilter} className="app-button mt-1 block w-full rounded-lg px-3 py-2 text-sm"><option value="all">All studies</option><option value="clean">Reliable only</option><option value="flagged">With warnings</option></select></label>
-        <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" name="hidden" value="1" defaultChecked={showHidden}/>Include hidden/test</label>
-        {selectedStudy && <input type="hidden" name="studyId" value={selectedStudy.id}/>}
-        <button className="app-button app-button-primary self-end rounded-lg px-5 py-2 text-sm font-semibold">Apply</button>
-      </form>
-      <div className="mt-4 max-h-[440px] overflow-auto rounded-xl border border-[var(--border)]"><table className="w-full min-w-[900px] text-left text-sm"><thead className="app-muted sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--background)] text-xs uppercase"><tr><th className="px-4 py-3">Study</th><th className="px-3 py-3">Format</th><th className="px-3 py-3">Participants</th><th className="px-3 py-3">Headline rate</th><th className="px-3 py-3">Survey coverage</th><th className="px-3 py-3">Quality</th></tr></thead>
-        <tbody>{visible.map((study) => {
-          const summary = summaryFor(study.id);
-          const format = classifyStudyFormat(summary);
-          const headline = headlineRate(summary);
-          const isSelected = study.id === selectedStudy?.id;
-          return <tr key={study.id} className={`border-b border-[var(--border)] ${isSelected ? "bg-indigo-500/10" : "hover:bg-black/[0.03]"}`}>
-            <td className="px-4 py-3"><Link href={`${listHref({ studyId: String(study.id) })}#analysis`} className="font-medium hover:underline">{formatStudyDisplayName(study)}</Link>{isSelected && <span className="ml-2 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold uppercase text-white">analyzing</span>}{study.is_hidden && <span className="ml-2 rounded bg-stone-200 px-1.5 py-0.5 text-[10px] text-stone-700">hidden</span>}<span className="app-muted block text-xs">#{study.id}{study.start_datetime_utc ? ` · ${new Date(study.start_datetime_utc).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : ""}{study.slug ? ` · ${study.slug.length > 36 ? `${study.slug.slice(0, 36)}…` : study.slug}` : ""}</span></td>
-            <td className="px-3 py-3">{summaries.available ? <FormatPill format={format}/> : "—"}</td>
-            <td className="px-3 py-3 tabular-nums">{summaries.available ? summary.participants.toLocaleString("en-US") : "—"}</td>
-            <td className="px-3 py-3">{summaries.available && headline.value !== null ? <><strong className="tabular-nums">{pct(headline.value)}</strong><span className="app-muted block text-xs">{headline.label.toLowerCase()}</span></> : "—"}</td>
-            <td className="px-3 py-3 tabular-nums">{summaries.available && summary.participants ? <span className={demographicCoverage(summary) < 50 ? "text-amber-700" : ""} title={demographicCoverage(summary) < 50 ? "Few participants answered the demographic survey: audience comparisons will be thin" : undefined}>{Math.round(demographicCoverage(summary))}%</span> : "—"}</td>
-            <td className="px-3 py-3">{summaries.available ? <FlagBadges flags={flagsFor(study)}/> : "—"}</td>
-          </tr>;
-        })}</tbody></table>{visible.length === 0 && <p className="app-muted p-4">No studies match. <Link className="underline" href="/reports/humorlens">Clear filters</Link></p>}</div>
-    </section>
+    <StudyList rows={listRows} selectedId={selectedStudy?.id} summariesAvailable={summaries.available}/>
 
-    {analysisBlock}
+    <PendingDim>{analysisBlock}</PendingDim>
 
     <details className="app-card mt-10 rounded-2xl p-5 text-sm"><summary className="cursor-pointer font-semibold">How to read these numbers</summary>
       <dl className="mt-3 grid gap-4 sm:grid-cols-2">
@@ -273,7 +268,7 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
     </details>
 
     <ClassicComparison studyId={selectedStudy?.id}/>
-  </main></div>;
+  </main></HumorLensNavProvider></div>;
 }
 
 function Term({ name, children }: { name: string; children: React.ReactNode }) {

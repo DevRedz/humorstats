@@ -10,6 +10,7 @@ import {
   formatStudyDisplayName,
   getStudyQualityFlags,
   headlineRate,
+  humorLensHref,
   normalizeShares,
   pickDefaultStudyId,
   rankCaptionsByAudienceGap,
@@ -254,5 +255,17 @@ describe("analyzeStudyEvents", () => {
     assert.equal(result.summary.withDemographics, 1);
     assert.deepEqual(result.byCaption.get(1), { CS: { interactions: 1, likes: 1 }, Arts: { interactions: 1, likes: 0 } });
     assert.equal(headlineRate(result.summary).value, 1 / 3);
+  });
+});
+
+describe("humorLensHref", () => {
+  it("keeps the search and filters when the question changes (Iteration 3 bug)", () => {
+    assert.equal(humorLensHref("?q=sad+girl&studyId=122&quality=clean", { questionId: "5" }), "/reports/humorlens?studyId=122&questionId=5&q=sad+girl&quality=clean");
+  });
+  it("keeps the question when the study changes, and adds a hash", () => {
+    assert.equal(humorLensHref("studyId=122&questionId=5&hidden=1", { studyId: "95" }, "analysis"), "/reports/humorlens?studyId=95&questionId=5&hidden=1#analysis");
+  });
+  it("drops cleared and default values and unknown parameters", () => {
+    assert.equal(humorLensHref("?q=x&quality=clean&utm=1&hidden=1", { q: "  ", quality: "all", hidden: null }), "/reports/humorlens");
   });
 });

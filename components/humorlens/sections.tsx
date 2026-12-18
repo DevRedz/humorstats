@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CaptionImage } from "@/components/humorlens/caption-image";
 import {
   MIN_CAPTION_CELL_DEFAULT,
   type CaptionView,
@@ -13,17 +14,17 @@ export function LensMark({ className = "h-10 w-10" }: { className?: string }) {
   return <svg viewBox="0 0 40 40" className={className} aria-hidden="true"><circle cx="17" cy="17" r="12" fill="none" stroke="currentColor" strokeWidth="3.5"/><path d="M11.5 19c1.6 3 3.4 4.2 5.5 4.2s3.9-1.2 5.5-4.2" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"/><circle cx="13.2" cy="14" r="1.6" fill="currentColor"/><circle cx="20.8" cy="14" r="1.6" fill="currentColor"/><path d="M26 26l9 9" stroke="currentColor" strokeWidth="4" strokeLinecap="round"/></svg>;
 }
 
+/** Compact header: the question HumorLens answers, a few totals, and section links. */
 export function Hero({ studiesWithData, votes, views, actions }: { studiesWithData: number | null; votes: number | null; views: number | null; actions: React.ReactNode }) {
-  return <header className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1e1b4b] via-[#3b2f80] to-[#0f766e] px-6 py-8 text-white shadow-xl sm:px-10">
+  return <header className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#1e1b4b] via-[#3b2f80] to-[#0f766e] px-6 py-5 text-white shadow-xl sm:px-8">
     <div className="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-white/10 blur-2xl"/>
-    <div className="relative flex flex-wrap items-start justify-between gap-6">
-      <div className="max-w-2xl">
-        <div className="flex items-center gap-3 text-amber-300"><LensMark/><span className="text-sm font-semibold uppercase tracking-[0.3em] text-white/80">HumorLens</span></div>
-        <h1 className="mt-4 text-3xl font-semibold leading-tight sm:text-4xl">Who finds AI humor funny, and can you trust the numbers?</h1>
-        <p className="mt-3 text-white/80">Pick a study, check its data quality, and see which audiences each caption works for. Built for researchers improving AI humor generation.</p>
-        <div className="mt-5 flex flex-wrap gap-2">{actions}</div>
+    <div className="relative flex flex-wrap items-center justify-between gap-4">
+      <div className="max-w-3xl">
+        <div className="flex items-center gap-2 text-amber-300"><LensMark className="h-7 w-7"/><span className="text-xs font-semibold uppercase tracking-[0.3em] text-white/80">HumorLens</span></div>
+        <h1 className="mt-2 text-2xl font-semibold leading-tight sm:text-3xl">Who finds AI humor funny, and can you trust the numbers?</h1>
+        <div className="mt-3 flex flex-wrap gap-2">{actions}</div>
       </div>
-      <dl className="grid grid-cols-3 gap-3 text-center sm:min-w-[340px]">
+      <dl className="grid grid-cols-3 gap-2 text-center sm:min-w-[300px]">
         <HeroStat label="studies with data" value={studiesWithData}/>
         <HeroStat label="votes recorded" value={votes}/>
         <HeroStat label="caption views" value={views}/>
@@ -33,7 +34,62 @@ export function Hero({ studiesWithData, votes, views, actions }: { studiesWithDa
 }
 
 function HeroStat({ label, value }: { label: string; value: number | null }) {
-  return <div className="rounded-2xl bg-white/10 px-3 py-4 backdrop-blur"><dd className="text-2xl font-semibold tabular-nums">{value === null ? "—" : value >= 10000 ? `${Math.round(value / 1000)}k` : value.toLocaleString("en-US")}</dd><dt className="mt-1 text-xs text-white/70">{label}</dt></div>;
+  return <div className="rounded-xl bg-white/10 px-3 py-2.5 backdrop-blur"><dd className="text-xl font-semibold tabular-nums">{value === null ? "—" : value >= 10000 ? `${Math.round(value / 1000)}k` : value.toLocaleString("en-US")}</dd><dt className="mt-0.5 text-[11px] text-white/70">{label}</dt></div>;
+}
+
+export type FindingGroup = { name: string; rate: number | null; participants: number; verdict: GroupView["verdict"] };
+
+/**
+ * "Answer first" strip directly under the header: the selected study's headline, who liked it
+ * most and least, the caption that split audiences most, and whether to trust it, so a returning
+ * researcher sees a result without scrolling.
+ */
+export function FindingStrip(props: {
+  studyId: number;
+  studyName: string;
+  headline: string;
+  participants: number;
+  trust: { ok: boolean; warnings: string[] };
+  question: string | null;
+  questionPicker: React.ReactNode;
+  best: FindingGroup | null;
+  worst: FindingGroup | null;
+  topSplit: CaptionView | null;
+}) {
+  const { best, worst, topSplit } = props;
+  const verdictNote = (group: FindingGroup) => group.verdict === "higher" ? "clearly above the rest" : group.verdict === "lower" ? "clearly below the rest" : "could be chance";
+  return <section aria-label="Current finding" className="mt-4 rounded-3xl border border-indigo-300/60 bg-gradient-to-br from-indigo-50 to-teal-50 p-5 text-indigo-950 shadow-sm dark:border-indigo-400/30 dark:from-indigo-950/60 dark:to-teal-950/40 dark:text-indigo-50">
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] opacity-70">Current finding</p>
+        <h2 className="mt-1 text-xl font-semibold"><a href="#analysis" className="hover:underline">{props.studyName}</a> <span className="text-sm font-normal opacity-70">#{props.studyId}</span></h2>
+        <p className="mt-0.5 text-sm"><strong>{props.headline}</strong> from {props.participants.toLocaleString("en-US")} participants · {props.trust.ok ? <span className="text-emerald-700 dark:text-emerald-300">✓ no data-quality warnings</span> : <span className="text-amber-700 dark:text-amber-300" title={props.trust.warnings.join(" · ")}>⚠ {props.trust.warnings.join(", ")}</span>}</p>
+      </div>
+      <div className="w-full sm:w-auto">{props.questionPicker}</div>
+    </div>
+    <div className="mt-4 grid gap-3 md:grid-cols-[1fr_1fr_1.6fr]">
+      {best && worst && best.name !== worst.name ? <>
+        <FindingTile label="Liked it most" tone="text-emerald-700 dark:text-emerald-300" value={`${best.name}`} rate={best.rate} note={`${best.participants} people · ${verdictNote(best)}`}/>
+        <FindingTile label="Liked it least" tone="text-rose-700 dark:text-rose-300" value={`${worst.name}`} rate={worst.rate} note={`${worst.participants} people · ${verdictNote(worst)}`}/>
+      </> : <div className="rounded-2xl bg-white/70 p-4 text-sm md:col-span-2 dark:bg-white/5">Not enough survey answers to compare audiences{props.question ? ` by “${props.question.replace(/\?$/, "")}”` : ""}: each group needs at least 5 people. Try another question.</div>}
+      {topSplit ? <div className="flex gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/5">
+        <CaptionImage url={topSplit.imageUrl} alt={topSplit.imageAlt} caption={topSplit.text} className="h-20 w-20"/>
+        <div className="min-w-0 text-sm">
+          <p className="text-[11px] font-semibold uppercase tracking-wide opacity-70">Biggest audience split</p>
+          <p className="mt-0.5 line-clamp-2 font-medium">“{topSplit.text}”</p>
+          <p className="mt-1 text-xs"><span className="text-emerald-700 dark:text-emerald-300">{topSplit.highGroup} {pct(topSplit.highRate, 0)}</span> vs <span className="text-rose-700 dark:text-rose-300">{topSplit.lowGroup} {pct(topSplit.lowRate, 0)}</span> · {topSplit.likelyReal ? "beyond chance" : "could be chance"} · <a href="#splits" className="underline">all splits ↓</a></p>
+        </div>
+      </div> : <div className="rounded-2xl bg-white/70 p-4 text-sm dark:bg-white/5">No caption has enough responses in two groups to compare yet.</div>}
+    </div>
+  </section>;
+}
+
+function FindingTile({ label, value, rate, note, tone }: { label: string; value: string; rate: number | null; note: string; tone: string }) {
+  return <div className="rounded-2xl bg-white/70 p-4 dark:bg-white/5">
+    <p className="text-[11px] font-semibold uppercase tracking-wide opacity-70">{label}</p>
+    <p className="mt-1 flex items-baseline justify-between gap-2"><span className="truncate font-semibold" title={value}>{value}</span><strong className={`text-xl tabular-nums ${tone}`}>{pct(rate, 0)}</strong></p>
+    <p className="mt-0.5 text-xs opacity-75">{note}</p>
+  </div>;
 }
 
 const FORMAT_STYLES: Record<StudyFormat, string> = {
@@ -109,7 +165,7 @@ export function GroupChart({ groups, overall, rateLabel, unit }: { groups: Group
 export function SplitCaptionCards({ captions }: { captions: CaptionView[] }) {
   if (!captions.length) return null;
   return <div className="mt-3 grid gap-3 md:grid-cols-3">{captions.map((caption) => <div key={caption.key} className="app-card rounded-2xl p-4">
-    <p className="font-medium">“{caption.text}”</p>
+    <div className="flex gap-3"><CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text} className="h-24 w-24"/><p className="font-medium">“{caption.text}”</p></div>
     <div className="mt-3 space-y-1 text-sm">
       <p className="flex justify-between"><span>{caption.highGroup}</span><strong className="text-emerald-700">{pct(caption.highRate, 0)}</strong></p>
       <p className="flex justify-between"><span>{caption.lowGroup}</span><strong className="text-rose-700">{pct(caption.lowRate, 0)}</strong></p>
@@ -121,7 +177,7 @@ export function SplitCaptionCards({ captions }: { captions: CaptionView[] }) {
 export function CaptionTable({ captions, groupNames, cells, unit, minCell = MIN_CAPTION_CELL_DEFAULT }: { captions: CaptionView[]; groupNames: string[]; cells: Map<string, Record<string, { interactions: number; likes: number }>>; unit: string; minCell?: number }) {
   return <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="app-muted border-y border-[var(--border)] bg-black/5 text-xs uppercase"><tr><th className="px-5 py-3">Caption</th><th className="px-3 py-3">Gap</th>{groupNames.map((name) => <th key={name} className="px-3 py-3">{name}</th>)}</tr></thead>
     <tbody>{captions.map((caption) => { const row = cells.get(caption.key) ?? {}; return <tr key={caption.key} className="border-b border-[var(--border)]">
-      <td className="max-w-sm px-5 py-3"><p className="font-medium">{caption.text}</p><p className="app-muted mt-1 font-mono text-[11px]">{caption.captionId}</p></td>
+      <td className="max-w-md px-5 py-3"><div className="flex items-center gap-3"><CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text}/><p className="font-medium">{caption.text}</p></div></td>
       <td className="px-3 py-3">{caption.gap === null ? <span className="app-muted">—</span> : <><strong>{Math.round(100 * caption.gap)} pts</strong>{caption.likelyReal && <span className="block text-[11px] text-emerald-700">beyond chance</span>}</>}</td>
       {groupNames.map((name) => { const stat = row[name]; const thin = !stat || stat.interactions < minCell; return <td key={name} className={`px-3 py-3 ${thin ? "opacity-45" : ""}`}>{stat ? <><strong>{(100 * stat.likes / stat.interactions).toFixed(0)}%</strong><span className="app-muted block text-xs">n={stat.interactions} {unit}</span></> : "—"}</td>; })}
     </tr>; })}</tbody></table></div>;

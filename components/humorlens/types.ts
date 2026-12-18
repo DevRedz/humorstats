@@ -16,4 +16,4 @@ export type GroupView = {
   didntGetIt: number | null;
 };
 
-export type CaptionView = CaptionDivergence & { text: string; captionId: string };
+export type CaptionView = CaptionDivergence & { text: string; captionId: string; imageUrl: string | null; imageAlt: string | null };
