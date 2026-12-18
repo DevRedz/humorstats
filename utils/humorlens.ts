@@ -23,12 +23,15 @@ const VOTE_LABELS: Record<string, string> = {
 
 export const voteLabel = (value: string) => VOTE_LABELS[value] ?? value;
 
-type StudyNameSource = { id: number; slug: string | null; description: string | null };
+type StudyNameSource = { id: number; slug: string | null; description: string | null; start_datetime_utc?: string | null };
+
+const formatShortDate = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 
 /**
  * Turns a raw study slug/description into a short, readable name.
- * Strips UUIDs, long hex/number runs and ISO timestamps, swaps separators for spaces
- * and title-cases the result. The original identifier is shown next to it on the page.
+ * Strips UUIDs, timestamps, leading date codes (e.g. "10-10-22-"), long hex/number runs and a
+ * leading "captions" word, then title-cases the rest. Slugs that are only a date fall back to
+ * "Study of <date>". The original identifier is always shown next to it on the page.
  */
 export function formatStudyDisplayName(study: StudyNameSource, maxLength = 60): string {
   const raw = (study.slug || study.description || "").trim();
@@ -39,8 +42,15 @@ export function formatStudyDisplayName(study: StudyNameSource, maxLength = 60): 
     .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b/gi, " ")
     .replace(/\b\d{6,}\b/g, " ")
     .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:\d{1,4} )+/, "")
+    .replace(/^\d{1,4}$/, "")
+    .replace(/^captions\b\s*/i, "")
     .trim();
-  if (!cleaned) return `Study #${study.id}`;
+  if (!cleaned) {
+    const date = study.start_datetime_utc ?? (/^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null);
+    return date ? `Study of ${formatShortDate(date)}` : `Study #${study.id}`;
+  }
   const titled = cleaned
     .split(" ")
     .map((word) => (word.length <= 3 && word === word.toUpperCase() && /[A-Z]/.test(word) ? word : word.charAt(0).toUpperCase() + word.slice(1)))
@@ -48,35 +58,89 @@ export function formatStudyDisplayName(study: StudyNameSource, maxLength = 60): 
   return titled.length > maxLength ? `${titled.slice(0, maxLength - 1).trimEnd()}…` : titled;
 }
 
-export type QualityFlag = { code: "no-data" | "small-sample" | "single-vote-category" | "low-coverage"; label: string; explanation: string };
+// ---- Study formats ------------------------------------------------------------------------
 
-export type StudyQualityInput = {
+/** Per-study totals, as returned by the `humorlens_study_summary` view or computed from events. */
+export type StudySummary = {
+  studyId: number;
+  captions: number;
+  votes: number;
+  positiveVotes: number;
+  didntGetItVotes: number;
+  voteValues: string[];
+  /** Distinct participant × caption × session views (navigation-tracked studies only). */
+  views: number;
+  /** Views that received a positive vote in the same session. */
+  likes: number;
   participants: number;
-  interactions: number;
-  rawVotes: number;
-  voteCategories: number;
-  /** Percent (0-100) of participants with a demographic response; omit when not computed. */
-  demographicCoverage?: number;
+  /** Participants with at least one demographic survey answer. */
+  withDemographics: number;
 };
 
-/** Data-quality warnings a researcher should see before trusting a study's headline rate. */
-export function getStudyQualityFlags(input: StudyQualityInput): QualityFlag[] {
+export type StudyFormat = "like-skip" | "binary" | "rating-scale" | "single-vote" | "no-data";
+
+export const STUDY_FORMATS: Record<StudyFormat, { label: string; explanation: string }> = {
+  "like-skip": {
+    label: "Like / skip",
+    explanation: "Participants swipe through captions and tap like on the ones they find funny. Only likes are stored, so every recorded vote is “funny” by design. The meaningful number is the like rate: likes ÷ captions viewed.",
+  },
+  binary: { label: "Funny / not funny", explanation: "Each caption gets one of two votes: Funny or Not very funny. The headline number is the share of Funny votes." },
+  "rating-scale": { label: "6-point scale", explanation: "Each caption gets a rating from Very funny to Not funny at all, or “Didn’t get it”. The headline number is the share of Funny + Very funny votes." },
+  "single-vote": { label: "Votes, one value only", explanation: "Votes were recorded without caption views and they all have the same value, so the positive rate is 0% or 100% by construction." },
+  "no-data": { label: "No responses", explanation: "No caption views or votes were recorded for this study." },
+};
+
+/** Works out how a study collected responses from what was actually recorded. */
+export function classifyStudyFormat(summary: Pick<StudySummary, "votes" | "views" | "voteValues">): StudyFormat {
+  const values = summary.voteValues;
+  if (summary.votes === 0 && summary.views === 0) return "no-data";
+  // Any study that tracked caption views used the swipe interface: a view without a like is a skip.
+  if (summary.views > 0) return "like-skip";
+  if (values.length >= 3) return "rating-scale";
+  if (values.length === 2) return "binary";
+  return "single-vote";
+}
+
+export type HeadlineRate = { label: "Like rate" | "Positive vote rate"; value: number | null; positives: number; total: number; unit: "views" | "votes" };
+
+/** The one number a researcher should read first, chosen to fit the study format. */
+export function headlineRate(summary: StudySummary): HeadlineRate {
+  if (classifyStudyFormat(summary) === "like-skip") {
+    return { label: "Like rate", value: summary.views ? summary.likes / summary.views : null, positives: summary.likes, total: summary.views, unit: "views" };
+  }
+  return { label: "Positive vote rate", value: summary.votes ? summary.positiveVotes / summary.votes : null, positives: summary.positiveVotes, total: summary.votes, unit: "votes" };
+}
+
+export const demographicCoverage = (summary: Pick<StudySummary, "participants" | "withDemographics">) =>
+  summary.participants ? (100 * summary.withDemographics) / summary.participants : 0;
+
+/**
+ * `reliability` flags question the study's own numbers; `audience` flags only limit the
+ * demographic comparison (e.g. studies run before the survey existed).
+ */
+export type QualityFlag = { code: "no-data" | "small-sample" | "single-vote-category" | "low-coverage"; kind: "reliability" | "audience"; label: string; explanation: string };
+
+/**
+ * Data-quality warnings a researcher should see before trusting a study's numbers.
+ * `coveragePercent` overrides the survey-wide coverage (e.g. for one specific demographic question).
+ */
+export function getStudyQualityFlags(summary: StudySummary, coveragePercent = demographicCoverage(summary)): QualityFlag[] {
+  const format = classifyStudyFormat(summary);
+  if (format === "no-data") return [{ code: "no-data", kind: "reliability", label: "No responses", explanation: STUDY_FORMATS["no-data"].explanation }];
   const flags: QualityFlag[] = [];
-  if (input.interactions === 0 && input.rawVotes === 0) {
-    flags.push({ code: "no-data", label: "No responses", explanation: "No caption views or votes were recorded for this study yet." });
-    return flags;
+  if (summary.participants < SMALL_STUDY_PARTICIPANTS) {
+    flags.push({ code: "small-sample", kind: "reliability", label: "Small sample", explanation: `Only ${summary.participants} participant${summary.participants === 1 ? "" : "s"}. Rates can swing a lot with one person’s votes.` });
   }
-  if (input.participants > 0 && input.participants < SMALL_STUDY_PARTICIPANTS) {
-    flags.push({ code: "small-sample", label: "Small sample", explanation: `Fewer than ${SMALL_STUDY_PARTICIPANTS} participants. Rates can swing a lot with one person's votes.` });
-  }
-  if (input.rawVotes > 0 && input.voteCategories === 1) {
-    flags.push({ code: "single-vote-category", label: "One vote type only", explanation: "Every recorded vote has the same value, so the positive rate is 100% or 0% by construction. Check how votes were collected before comparing it with other studies." });
-  }
-  if (input.demographicCoverage !== undefined && input.demographicCoverage < LOW_COVERAGE_PERCENT) {
-    flags.push({ code: "low-coverage", label: "Low demographic coverage", explanation: `Under ${LOW_COVERAGE_PERCENT}% of participants answered this demographic question, so group comparisons describe only part of the audience.` });
+  if (format === "single-vote") flags.push({ code: "single-vote-category", kind: "reliability", label: "One vote value only", explanation: STUDY_FORMATS["single-vote"].explanation });
+  if (coveragePercent < LOW_COVERAGE_PERCENT) {
+    flags.push({ code: "low-coverage", kind: "audience", label: "Few survey answers", explanation: `Only ${Math.round(coveragePercent)}% of participants answered the demographic survey, so audience comparisons describe a small slice of who took part.` });
   }
   return flags;
 }
+
+export const reliabilityFlags = (flags: QualityFlag[]) => flags.filter((flag) => flag.kind === "reliability");
+
+// ---- Votes --------------------------------------------------------------------------------
 
 export type VoteDistributionRow = { value: string; label: string; count: number; share: number };
 export type VoteSummary = { total: number; rows: VoteDistributionRow[]; positiveRate: number | null; comprehensionFailureRate: number | null };
@@ -98,6 +162,35 @@ export function summarizeVotes(counts: Map<string, number> | Record<string, numb
   return { total, rows, positiveRate: total ? positive / total : null, comprehensionFailureRate: total ? failures / total : null };
 }
 
+// ---- Statistics ---------------------------------------------------------------------------
+
+/** 95% Wilson score interval for a proportion; stays inside [0, 1] even for tiny samples. */
+export function wilsonInterval(successes: number, n: number, z = 1.96): { low: number; high: number } | null {
+  if (n <= 0) return null;
+  const p = successes / n;
+  const denominator = 1 + (z * z) / n;
+  const center = (p + (z * z) / (2 * n)) / denominator;
+  const margin = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / denominator;
+  return { low: Math.max(0, center - margin), high: Math.min(1, center + margin) };
+}
+
+/**
+ * Two-proportion z-test. `likelyReal` means the gap is bigger than chance would usually produce
+ * (|z| ≥ 1.96, about p < 0.05). It does not account for many comparisons, so it is a guide only.
+ */
+export function compareRates(a: { positives: number; total: number }, b: { positives: number; total: number }) {
+  if (!a.total || !b.total) return { difference: null, z: null, likelyReal: false };
+  const p1 = a.positives / a.total;
+  const p2 = b.positives / b.total;
+  const pooled = (a.positives + b.positives) / (a.total + b.total);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.total + 1 / b.total));
+  const z = se ? (p1 - p2) / se : 0;
+  return { difference: p1 - p2, z, likelyReal: Math.abs(z) >= 1.96 };
+}
+
+// ---- Captions -----------------------------------------------------------------------------
+
+/** One caption × audience cell: `interactions` are views (like/skip) or votes (rating studies). */
 export type CaptionGroupStat = { interactions: number; likes: number };
 export type CaptionInput = { key: string; groups: Record<string, CaptionGroupStat> };
 export type CaptionDivergence = {
@@ -107,12 +200,13 @@ export type CaptionDivergence = {
   lowGroup: string | null;
   highRate: number | null;
   lowRate: number | null;
+  likelyReal: boolean;
   totalInteractions: number;
 };
 
 /**
  * For each caption, the gap between the audience group that liked it most and least,
- * counting only groups with at least `minCellSize` interactions. Captions without two
+ * counting only groups with at least `minCellSize` responses. Captions without two
  * qualifying groups get gap = null and sort last.
  */
 export function rankCaptionsByAudienceGap(captions: CaptionInput[], minCellSize = 5): CaptionDivergence[] {
@@ -121,12 +215,13 @@ export function rankCaptionsByAudienceGap(captions: CaptionInput[], minCellSize 
       const totalInteractions = Object.values(caption.groups).reduce((sum, stat) => sum + stat.interactions, 0);
       const rates = Object.entries(caption.groups)
         .filter(([name, stat]) => name !== UNKNOWN_SEGMENT && stat.interactions >= minCellSize)
-        .map(([name, stat]) => ({ name, rate: stat.likes / stat.interactions }))
+        .map(([name, stat]) => ({ name, stat, rate: stat.likes / stat.interactions }))
         .sort((a, b) => b.rate - a.rate || a.name.localeCompare(b.name));
-      if (rates.length < 2) return { key: caption.key, gap: null, highGroup: null, lowGroup: null, highRate: null, lowRate: null, totalInteractions };
+      if (rates.length < 2) return { key: caption.key, gap: null, highGroup: null, lowGroup: null, highRate: null, lowRate: null, likelyReal: false, totalInteractions };
       const high = rates[0];
       const low = rates[rates.length - 1];
-      return { key: caption.key, gap: high.rate - low.rate, highGroup: high.name, lowGroup: low.name, highRate: high.rate, lowRate: low.rate, totalInteractions };
+      const test = compareRates({ positives: high.stat.likes, total: high.stat.interactions }, { positives: low.stat.likes, total: low.stat.interactions });
+      return { key: caption.key, gap: high.rate - low.rate, highGroup: high.name, lowGroup: low.name, highRate: high.rate, lowRate: low.rate, likelyReal: test.likelyReal, totalInteractions };
     })
     .sort((a, b) => (b.gap ?? -1) - (a.gap ?? -1) || b.totalInteractions - a.totalInteractions || a.key.localeCompare(b.key));
 }
@@ -178,4 +273,177 @@ export function rankCaptionsByMix(captions: CaptionInput[], groupNames: string[]
 /** Picks the default study: newest one with data and no data-quality flags, else newest with data, else newest. */
 export function pickDefaultStudyId<T extends { id: number }>(studies: T[], flagsFor: (study: T) => QualityFlag[], hasData: (study: T) => boolean): number | undefined {
   return (studies.find((study) => hasData(study) && flagsFor(study).length === 0) ?? studies.find(hasData) ?? studies[0])?.id;
+}
+
+// ---- Insights -----------------------------------------------------------------------------
+
+export type Insight = { tone: "good" | "warn" | "info"; title: string; detail: string };
+export type InsightGroup = { name: string; participants: number; positives: number; total: number };
+
+const pct = (value: number) => `${Math.round(100 * value)}%`;
+
+/**
+ * Plain-language "at a glance" findings for the selected study, so a returning researcher sees
+ * what matters without reading every table. Returns at most four insights, most useful first.
+ */
+export function buildStudyInsights(input: {
+  summary: StudySummary;
+  question: string | null;
+  coveragePercent: number;
+  groups: InsightGroup[];
+  topSplit: (CaptionDivergence & { text: string }) | null;
+}): Insight[] {
+  const insights: Insight[] = [];
+  const format = classifyStudyFormat(input.summary);
+  const headline = headlineRate(input.summary);
+  if (format === "no-data") return [{ tone: "warn", title: "Nothing recorded yet", detail: "This study has no caption views or votes. Pick another study or check back later." }];
+
+  if (headline.value !== null) {
+    const unit = headline.unit === "views" ? "captions they saw" : "of their votes";
+    insights.push({
+      tone: "info",
+      title: `${pct(headline.value)} ${headline.label.toLowerCase()}`,
+      detail: headline.unit === "views"
+        ? `Participants liked ${pct(headline.value)} of the ${unit} (${headline.positives.toLocaleString("en-US")} likes over ${headline.total.toLocaleString("en-US")} views). ${STUDY_FORMATS[format].label} study.`
+        : `${pct(headline.value)} ${unit} were Funny or Very funny (${headline.total.toLocaleString("en-US")} votes). ${STUDY_FORMATS[format].label} study.`,
+    });
+  }
+
+  const eligible = input.groups.filter((group) => group.name !== UNKNOWN_SEGMENT && group.participants >= MIN_GROUP_PARTICIPANTS && group.total > 0);
+  if (eligible.length >= 2) {
+    const sorted = [...eligible].sort((a, b) => b.positives / b.total - a.positives / a.total);
+    const high = sorted[0];
+    const low = sorted[sorted.length - 1];
+    const test = compareRates(high, low);
+    const gap = Math.round(100 * (test.difference ?? 0));
+    insights.push({
+      tone: test.likelyReal ? "good" : "info",
+      title: test.likelyReal ? `${high.name} vs ${low.name}: a real ${gap}-point gap` : `Audiences respond similarly`,
+      detail: test.likelyReal
+        ? `${high.name} rated ${pct(high.positives / high.total)} of captions positively vs ${pct(low.positives / low.total)} for ${low.name}. The gap is larger than chance would usually produce.`
+        : `The biggest gap between groups (${high.name} ${pct(high.positives / high.total)} vs ${low.name} ${pct(low.positives / low.total)}) is within what chance alone could produce.`,
+    });
+  }
+
+  if (input.topSplit && input.topSplit.gap !== null && input.topSplit.highRate !== null && input.topSplit.lowRate !== null) {
+    insights.push({
+      tone: input.topSplit.likelyReal ? "good" : "info",
+      title: "Most divisive caption",
+      detail: `“${input.topSplit.text.length > 90 ? `${input.topSplit.text.slice(0, 89)}…` : input.topSplit.text}” — ${pct(input.topSplit.highRate)} ${input.topSplit.highGroup} vs ${pct(input.topSplit.lowRate)} ${input.topSplit.lowGroup}${input.topSplit.likelyReal ? "" : " (small sample, could be chance)"}.`,
+    });
+  }
+
+  if (input.coveragePercent < LOW_COVERAGE_PERCENT && input.summary.participants > 0) {
+    insights.push({ tone: "warn", title: `Only ${Math.round(input.coveragePercent)}% answered the survey`, detail: "Audience comparisons describe a small part of who took part. Read group results as hints, not conclusions." });
+  }
+  return insights.slice(0, 4);
+}
+
+// ---- Event analysis for one study ---------------------------------------------------------
+
+export type MappingRow = { id: number; study_id: number; caption_id: string };
+export type NavigationRow = { profile_id: string; study_caption_mapping_id: number | null; session_id: string | null };
+export type VoteRow = { profile_id: string; study_caption_mapping_id: number | null; session_id: string | null; vote_value: string };
+
+export type GroupStats = { participants: Set<string>; total: number; positives: number; votes: Map<string, number> };
+export type StudyAnalysis = {
+  summary: StudySummary;
+  format: StudyFormat;
+  participantIds: Set<string>;
+  /** Audience group → responses. `total`/`positives` are views/likes (like/skip) or votes/positive votes. */
+  groups: Map<string, GroupStats>;
+  /** Mapping id → audience group → responses, using the same unit as `groups`. */
+  byCaption: Map<number, Record<string, CaptionGroupStat>>;
+  voteCounts: Map<string, number>;
+};
+
+/**
+ * Turns one study's raw navigation and vote events into the numbers HumorLens shows.
+ * - Like/skip studies: the unit is a distinct participant × caption × session view; it is
+ *   "liked" when a positive vote exists for the same key.
+ * - Rating studies (no views): the unit is a vote, including the older votes that have no session.
+ * `segmentOf` maps a participant to an audience group; `hasDemographics` marks survey respondents.
+ */
+export function analyzeStudyEvents(input: {
+  studyId: number;
+  mappings: MappingRow[];
+  navigation: NavigationRow[];
+  votes: VoteRow[];
+  segmentOf: (profileId: string) => string;
+  hasDemographics: (profileId: string) => boolean;
+}): StudyAnalysis {
+  const mappingIds = new Set(input.mappings.filter((mapping) => mapping.study_id === input.studyId).map((mapping) => mapping.id));
+  const key = (profile: string, mapping: number, session: string) => `${profile}::${mapping}::${session}`;
+  const views = new Map<string, { profileId: string; mappingId: number }>();
+  for (const event of input.navigation) {
+    if (!event.session_id || event.study_caption_mapping_id === null || !mappingIds.has(event.study_caption_mapping_id)) continue;
+    views.set(key(event.profile_id, event.study_caption_mapping_id, event.session_id), { profileId: event.profile_id, mappingId: event.study_caption_mapping_id });
+  }
+  const likedKeys = new Set<string>();
+  const voteCounts = new Map<string, number>();
+  const studyVotes = input.votes.filter((vote) => vote.study_caption_mapping_id !== null && mappingIds.has(vote.study_caption_mapping_id));
+  const participantIds = new Set<string>();
+  let positiveVotes = 0;
+  for (const vote of studyVotes) {
+    participantIds.add(vote.profile_id);
+    voteCounts.set(vote.vote_value, (voteCounts.get(vote.vote_value) ?? 0) + 1);
+    if (POSITIVE_VOTES.has(vote.vote_value)) {
+      positiveVotes++;
+      if (vote.session_id) likedKeys.add(key(vote.profile_id, vote.study_caption_mapping_id!, vote.session_id));
+    }
+  }
+  for (const view of views.values()) participantIds.add(view.profileId);
+  let likes = 0;
+  for (const viewKey of views.keys()) if (likedKeys.has(viewKey)) likes++;
+
+  const summary: StudySummary = {
+    studyId: input.studyId,
+    captions: mappingIds.size,
+    votes: studyVotes.length,
+    positiveVotes,
+    didntGetItVotes: voteCounts.get(COMPREHENSION_FAILURE_VOTE) ?? 0,
+    voteValues: [...voteCounts.keys()].sort(),
+    views: views.size,
+    likes,
+    participants: participantIds.size,
+    withDemographics: [...participantIds].filter(input.hasDemographics).length,
+  };
+  const format = classifyStudyFormat(summary);
+
+  const groups = new Map<string, GroupStats>();
+  const group = (profileId: string) => {
+    const name = input.segmentOf(profileId);
+    let stats = groups.get(name);
+    if (!stats) { stats = { participants: new Set(), total: 0, positives: 0, votes: new Map() }; groups.set(name, stats); }
+    stats.participants.add(profileId);
+    return { name, stats };
+  };
+  const byCaption = new Map<number, Record<string, CaptionGroupStat>>();
+  const addCell = (mappingId: number, segment: string, positive: boolean) => {
+    const cells = byCaption.get(mappingId) ?? {};
+    const cell = cells[segment] ?? { interactions: 0, likes: 0 };
+    cell.interactions++;
+    if (positive) cell.likes++;
+    cells[segment] = cell;
+    byCaption.set(mappingId, cells);
+  };
+  for (const vote of studyVotes) {
+    const { name, stats } = group(vote.profile_id);
+    stats.votes.set(vote.vote_value, (stats.votes.get(vote.vote_value) ?? 0) + 1);
+    if (format !== "like-skip") {
+      stats.total++;
+      if (POSITIVE_VOTES.has(vote.vote_value)) stats.positives++;
+      addCell(vote.study_caption_mapping_id!, name, POSITIVE_VOTES.has(vote.vote_value));
+    }
+  }
+  if (format === "like-skip") {
+    for (const [viewKey, view] of views) {
+      const { name, stats } = group(view.profileId);
+      const liked = likedKeys.has(viewKey);
+      stats.total++;
+      if (liked) stats.positives++;
+      addCell(view.mappingId, name, liked);
+    }
+  }
+  return { summary, format, participantIds, groups, byCaption, voteCounts };
 }
