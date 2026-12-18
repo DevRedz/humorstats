@@ -7,6 +7,7 @@ import {
   CaptionTable,
   ClassicComparison,
   FindingStrip,
+  FlavorPanel,
   FormatPill,
   GroupChart,
   Hero,
@@ -27,6 +28,9 @@ import {
   classifyStudyFormat,
   compareRates,
   demographicCoverage,
+  disambiguateStudyNames,
+  flavorResults,
+  splitSmallGroups,
   formatStudyDisplayName,
   getStudyQualityFlags,
   reliabilityFlags,
@@ -37,7 +41,7 @@ import {
   wilsonInterval,
   type StudySummary,
 } from "@/utils/humorlens";
-import { loadCaptions, loadDemographics, loadStudies, loadStudyEvents, loadStudySummaries, type StudyRow } from "@/utils/humorlens-data";
+import { loadCaptions, loadDemographics, loadFlavors, loadStudies, loadStudyEvents, loadStudySummaries, type StudyRow } from "@/utils/humorlens-data";
 import { createClient } from "@/utils/supabase/server";
 
 // q and quality are read by the study list in the browser; the server only needs hidden for the default study.
@@ -67,15 +71,18 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
   const requestedId = Number(params.studyId);
   const selectedStudy = studies.find((study) => study.id === requestedId) ?? studies.find((study) => study.id === pickDefaultStudyId(listed, flagsFor, hasData));
   const nonHiddenWithData = studies.filter((study) => !study.is_hidden && summaries.available && hasData(study));
+  // Repeated names ("Extra Credit" ×7) get their date and size so every study is recognizable.
+  const displayNames = disambiguateStudyNames(studies.map((study) => ({ id: study.id, name: formatStudyDisplayName(study), start: study.start_datetime_utc, captions: summaries.available ? summaryFor(study.id).captions : null })));
+  const displayName = (study: StudyRow) => displayNames.get(study.id) ?? formatStudyDisplayName(study);
   const deskStudies: DeskStudy[] = studies.filter((study) => !study.is_hidden).map((study) => {
     const summary = summaryFor(study.id);
     const headline = summaries.available ? headlineRate(summary) : null;
-    return { id: study.id, name: formatStudyDisplayName(study), start: study.start_datetime_utc, format: summaries.available ? STUDY_FORMATS[classifyStudyFormat(summary)].label : "", headline: headline?.value != null ? `${Math.round(100 * headline.value)}% ${headline.unit === "views" ? "liked" : "funny"}` : null, flagged: flagsFor(study).length > 0 };
+    return { id: study.id, name: displayName(study), start: study.start_datetime_utc, format: summaries.available ? STUDY_FORMATS[classifyStudyFormat(summary)].label : "", headline: headline?.value != null ? `${Math.round(100 * headline.value)}% ${headline.unit === "views" ? "liked" : "funny"}` : null, flagged: flagsFor(study).length > 0 };
   });
   const listRows: StudyListRow[] = studies.map((study) => {
     const summary = summaryFor(study.id);
     const headline = headlineRate(summary);
-    const name = formatStudyDisplayName(study);
+    const name = displayName(study);
     const date = study.start_datetime_utc ? new Date(study.start_datetime_utc).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : null;
     const slug = study.slug ? (study.slug.length > 36 ? `${study.slug.slice(0, 36)}…` : study.slug) : null;
     return {
@@ -138,9 +145,26 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
     const captionDetails = await loadCaptions(db, [...new Set(events.mappings.map((mapping) => mapping.caption_id))]);
     const detailsFor = (key: string) => captionDetails.get(mappingById.get(key)?.caption_id ?? "");
     const textFor = (key: string) => detailsFor(key)?.text || "Caption text unavailable";
-    const ranked: CaptionView[] = rankCaptionsByAudienceGap(captionInputs, MIN_CAPTION_CELL_DEFAULT).map((caption) => ({ ...caption, text: textFor(caption.key), captionId: mappingById.get(caption.key)?.caption_id ?? "", imageUrl: detailsFor(caption.key)?.imageUrl ?? null, imageAlt: detailsFor(caption.key)?.imageAlt ?? null }));
+    const flavorIds = [...new Set([...captionDetails.values()].map((caption) => caption.flavorId).filter((id): id is number => id !== null))];
+    const flavorData = await loadFlavors(db, flavorIds);
+    // Per-caption flavor tags only help when the study mixes flavors.
+    const flavorLabel = (id: number | null) => flavorIds.length > 1 && id !== null ? flavorData.flavors.get(id)?.slug ?? `flavor #${id}` : null;
+    const flavorRows = flavorResults(captionInputs.map((caption) => {
+      const totals = Object.values(caption.groups).reduce((sum, stat) => ({ positives: sum.positives + stat.likes, total: sum.total + stat.interactions }), { positives: 0, total: 0 });
+      return { flavorId: detailsFor(caption.key)?.flavorId ?? null, ...totals };
+    }));
+    const ranked: CaptionView[] = rankCaptionsByAudienceGap(captionInputs, MIN_CAPTION_CELL_DEFAULT).map((caption) => ({ ...caption, text: textFor(caption.key), captionId: mappingById.get(caption.key)?.caption_id ?? "", imageUrl: detailsFor(caption.key)?.imageUrl ?? null, imageAlt: detailsFor(caption.key)?.imageAlt ?? null, flavor: flavorLabel(detailsFor(caption.key)?.flavorId ?? null) }));
     const splits = ranked.filter((caption) => caption.gap !== null && caption.gap >= 0.2).slice(0, 3);
-    const tableGroups = groupViews.filter((group) => !group.isUnknown).slice(0, 6).map((group) => group.name);
+    const judgeable = groupViews.filter((group) => !group.isUnknown && !group.small);
+    const tableGroups = (judgeable.length ? judgeable : groupViews.filter((group) => !group.isUnknown)).slice(0, 6).map((group) => group.name);
+    // Small groups (under 5 people) are combined into one "Other" bar; the full list is one click away.
+    const { main: mainGroups, small: smallGroups, other } = splitSmallGroups(groupViews.filter((group) => !group.isUnknown), (group) => group.small);
+    const otherView: GroupView | null = other && {
+      name: `Other (${other.groups} small groups)`, isUnknown: false, isOther: true, small: false, verdict: "same", didntGetIt: null,
+      participants: other.participants, total: other.total, positives: other.positives,
+      rate: other.total ? other.positives / other.total : null, interval: wilsonInterval(other.positives, other.total),
+    };
+    const chartGroups = [...mainGroups, ...(otherView ? [otherView] : []), ...groupViews.filter((group) => group.isUnknown)];
     const comparable = ranked.some((caption) => caption.gap !== null);
     const cells = new Map(captionInputs.map((caption) => [caption.key, caption.groups]));
     const insights = buildStudyInsights({
@@ -148,10 +172,9 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
       question: demographics.question?.question ?? null,
       coveragePercent: questionCoverage,
       groups: groupViews.map(({ name, participants, positives, total }) => ({ name, participants, positives, total })),
-      topSplit: ranked[0]?.gap != null ? ranked[0] : null,
     });
     const simulatorGroups = groupViews.filter((group) => !group.isUnknown && !group.small).map(({ name, participants, total, positives }) => ({ name, participants, interactions: total, likes: positives }));
-    const name = formatStudyDisplayName(selectedStudy);
+    const name = displayName(selectedStudy);
     const questionPicker = () => <QuestionSelect questions={demographics.questions} currentId={demographics.question?.id}/>;
     const comparableGroups = groupViews.filter((group) => !group.isUnknown && !group.small && group.rate !== null).sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0));
     const toFinding = (group: GroupView | undefined) => group ? { name: group.name, rate: group.rate, participants: group.participants, verdict: group.verdict } : null;
@@ -208,10 +231,12 @@ export default async function HumorLensPage({ searchParams }: { searchParams: Pr
         </div>
         {demographics.error && <p className="mt-3 rounded-lg bg-amber-100 p-3 text-sm text-amber-950">Demographic answers could not be loaded: {demographics.error}</p>}
         <div className="mt-4 grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
-          <div className="app-panel rounded-2xl p-5"><h3 className="text-lg font-semibold">{rateLabel.charAt(0).toUpperCase() + rateLabel.slice(1)} by {(demographics.question?.question ?? "group").replace(/\?$/, "").toLowerCase()}</h3><GroupChart groups={groupViews} overall={headline.value} rateLabel={rateLabel} unit={unit}/></div>
+          <div className="app-panel rounded-2xl p-5"><h3 className="text-lg font-semibold">{rateLabel.charAt(0).toUpperCase() + rateLabel.slice(1)} by {(demographics.question?.question ?? "group").replace(/\?$/, "").toLowerCase()}</h3><GroupChart groups={chartGroups} smallGroups={smallGroups} overall={headline.value} rateLabel={rateLabel} unit={unit}/></div>
           <HumorLensBiasSimulator key={`${selectedStudy.id}-${demographics.question?.id}`} groups={simulatorGroups} captions={captionInputs.map((caption) => ({ ...caption, label: textFor(caption.key) }))} rateLabel={rateLabel}/>
         </div>
       </section>
+
+      <FlavorPanel results={flavorRows} flavors={flavorData.flavors} error={flavorData.error} captionCount={captionDetails.size} rateLabel={rateLabel} unit={unit}/>
 
       <section id="splits" className="mt-10 scroll-mt-6">
         <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">Captions that split audiences</p>

@@ -13,7 +13,9 @@ export type GroupView = {
   verdict: "higher" | "lower" | "same";
   small: boolean;
   isUnknown: boolean;
+  /** Combined row for groups too small to judge on their own. */
+  isOther?: boolean;
   didntGetIt: number | null;
 };
 
-export type CaptionView = CaptionDivergence & { text: string; captionId: string; imageUrl: string | null; imageAlt: string | null };
+export type CaptionView = CaptionDivergence & { text: string; captionId: string; imageUrl: string | null; imageAlt: string | null; flavor: string | null };
