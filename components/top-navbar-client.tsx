@@ -26,6 +26,7 @@ export function TopNavbarClient({ user, siteTitle }: TopNavbarClientProps) {
 
   const SEARCH_PAGES = [
     { label: "Dashboard Overview", value: "/", category: "Pages" },
+    { label: "HumorLens: Audience Intelligence", value: "/reports/humorlens", category: "Reports" },
     { label: "Study-to-Study Comparison", value: "/reports/study-comparison", category: "Reports" },
     { label: "Weekly Humor Study Summary", value: "/reports/weekly-study-summary", category: "Reports" },
   ];
