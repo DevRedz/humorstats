@@ -447,3 +447,30 @@ export function analyzeStudyEvents(input: {
   }
   return { summary, format, participantIds, groups, byCaption, voteCounts };
 }
+
+// ---- URL state ------------------------------------------------------------------------------
+
+export const HUMORLENS_PATH = "/reports/humorlens";
+/** Every piece of view state HumorLens keeps in the URL. Unknown parameters are dropped. */
+export const HUMORLENS_PARAMS = ["studyId", "questionId", "q", "quality", "hidden"] as const;
+export type HumorLensParam = (typeof HUMORLENS_PARAMS)[number];
+
+/**
+ * Builds a HumorLens URL from the current query string plus overrides, so changing one control
+ * (study, question, search, quality filter) never drops another. `null`, `undefined` or "" removes
+ * a parameter; `quality=all` and `hidden` other than "1" are defaults and are left out.
+ */
+export function humorLensHref(currentSearch: string, overrides: Partial<Record<HumorLensParam, string | null | undefined>> = {}, hash?: string): string {
+  const current = new URLSearchParams(currentSearch);
+  const next = new URLSearchParams();
+  for (const key of HUMORLENS_PARAMS) {
+    const value = key in overrides ? overrides[key] : current.get(key);
+    const trimmed = value?.trim();
+    if (!trimmed) continue;
+    if (key === "quality" && trimmed === "all") continue;
+    if (key === "hidden" && trimmed !== "1") continue;
+    next.set(key, trimmed);
+  }
+  const query = next.toString();
+  return `${HUMORLENS_PATH}${query ? `?${query}` : ""}${hash ? `#${hash}` : ""}`;
+}

@@ -141,12 +141,25 @@ export async function loadDemographics(db: Db, questionId: number | undefined, p
   return { questions, question, answers, respondents };
 }
 
-export async function loadCaptionText(db: Db, captionIds: string[]): Promise<Map<string, string>> {
-  const chunks: string[][] = [];
-  for (let start = 0; start < captionIds.length; start += ID_CHUNK) chunks.push(captionIds.slice(start, start + ID_CHUNK));
-  const rows = (await inBatches(chunks.map((chunk) => async () => {
-    const { data } = await db.from("captions").select("id,content").in("id", chunk);
-    return (data ?? []) as { id: string; content: string | null }[];
+export type CaptionDetails = { text: string; imageUrl: string | null; imageAlt: string | null };
+
+/** Caption text plus the image each caption was written for (captions are jokes about a picture). */
+export async function loadCaptions(db: Db, captionIds: string[]): Promise<Map<string, CaptionDetails>> {
+  const chunk = <T,>(ids: T[]) => Array.from({ length: Math.ceil(ids.length / ID_CHUNK) }, (_, index) => ids.slice(index * ID_CHUNK, index * ID_CHUNK + ID_CHUNK));
+  const captions = (await inBatches(chunk(captionIds).map((ids) => async () => {
+    const { data } = await db.from("captions").select("id,content,image_id").in("id", ids);
+    return (data ?? []) as { id: string; content: string | null; image_id: string | null }[];
   }))).flat();
-  return new Map(rows.map((row) => [row.id, row.content ?? ""]));
+  const imageIds = [...new Set(captions.map((caption) => caption.image_id).filter((id): id is string => Boolean(id)))];
+  // Images are a nice-to-have: if they can't be read, captions still show as text.
+  const images = (await inBatches(chunk(imageIds).map((ids) => async () => {
+    const { data } = await db.from("images").select("id,url,image_description").in("id", ids);
+    return (data ?? []) as { id: string; url: string | null; image_description: string | null }[];
+  }))).flat();
+  const imageById = new Map(images.map((image) => [image.id, image]));
+  return new Map(captions.map((caption) => {
+    const image = caption.image_id ? imageById.get(caption.image_id) : undefined;
+    const url = image?.url && /^https:\/\//.test(image.url) ? image.url : null;
+    return [caption.id, { text: caption.content ?? "", imageUrl: url, imageAlt: image?.image_description?.slice(0, 300) || null }];
+  }));
 }
