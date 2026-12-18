@@ -23,7 +23,8 @@
 - `app/study/[id]/engagement-risk/page.tsx`: Protected report page that scores per-user participation risk for a selected study (`/study/<id>/engagement-risk?minVotes=<n>`) using voting speed/read-load, leave-one-out consensus agreement, vote monotony, and polarity extremity.
 - `app/study/[id]/new-style-report/page.tsx`: Protected report page for the newer study interface used by study IDs 7+ (`/study/<id>/new-style-report?minUserNavigationEvents=<n>`), comparing `study_caption_navigation_events` against `study_caption_vote_events` for same-session vote coverage, skip rate, dwell timing, and user/caption breakdowns.
 - `app/reports/weekly-study-summary/page.tsx`: Protected report page for weekly study analytics from `studies` + caption/vote mappings. Uses lightweight study-level aggregates to chart weighted score, caption volume, vote volume, and votes-per-caption across the loaded study window (`?limit=<n>`).
-- `app/reports/humorlens/page.tsx`: Protected evaluation-aware study explorer with search, navigation/vote matching, dynamic demographic response grouping, caption-by-audience summaries, and an observed-mix sensitivity simulator.
+- `app/reports/humorlens/page.tsx`: Protected HumorLens study explorer (`/reports/humorlens?q=<text>&quality=all|clean|flagged&studyId=<id>&questionId=<id>`): readable study names, data-quality flags (no data, small sample, single vote category, low demographic coverage), vote distribution and "didn't get it" rate, demographic group comparison, captions ranked by audience gap, and a what-if audience simulator that re-ranks captions. Pure logic lives in `utils/humorlens.ts` (unit tested in `utils/humorlens.test.ts`).
+- `components/humorlens-bias-simulator.tsx`: Client component for the HumorLens what-if audience simulator.
 - `app/study/[id]/study-detail/page.tsx`: Protected report page that shows basic vote-level detail for one study (`/study/<id>/study-detail`), including overall vote totals, vote distribution, vote timing summary, and caption-level vote coverage.
 - `app/study/[id]/vote-timing/page.tsx`: Protected report page that shows each user's elapsed first-vote-to-last-vote span for a selected study (`/study/<id>/vote-timing?minVotes=<n>`), with KPI cards and an on-page timing table.
 - `app/study/[id]/user-upvote-rate/page.tsx`: Protected report page that shows per-user upvote percentage for a selected study (`/study/<id>/user-upvote-rate`), sorted by upvote percentage descending with user-level vote counts.
@@ -63,7 +64,8 @@ npm run lint
 - Use small, focused components and keep business logic out of page files when possible.
 
 ## Testing
-- No test framework is configured yet.
+- Unit tests use Node's built-in runner with type stripping (no extra dependency): `npm test` runs `utils/*.test.ts`.
+- Keep data logic in pure `utils/` modules so it can be tested without Supabase.
 - Add tests as features are introduced (unit + integration where appropriate).
 
 ## Setup and commands
