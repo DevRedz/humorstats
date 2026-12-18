@@ -7,6 +7,8 @@ import {
   classifyStudyFormat,
   compareRates,
   demographicCoverage,
+  disambiguateStudyNames,
+  flavorResults,
   formatStudyDisplayName,
   getStudyQualityFlags,
   headlineRate,
@@ -16,6 +18,7 @@ import {
   rankCaptionsByAudienceGap,
   rankCaptionsByMix,
   reliabilityFlags,
+  splitSmallGroups,
   summarizeVotes,
   voteLabel,
   weightedRate,
@@ -195,7 +198,6 @@ describe("buildStudyInsights", () => {
     const insights = buildStudyInsights({
       summary: likeSkip, question: "Which school are you associated with?", coveragePercent: 99,
       groups: [{ name: "SEAS", participants: 80, positives: 600, total: 2000 }, { name: "Barnard", participants: 20, positives: 80, total: 500 }, { name: UNKNOWN_SEGMENT, participants: 2, positives: 0, total: 40 }],
-      topSplit: null,
     });
     assert.equal(insights[0].title, "26% like rate");
     assert.match(insights[1].title, /^SEAS vs Barnard: a real 14-point gap$/);
@@ -205,14 +207,13 @@ describe("buildStudyInsights", () => {
     const insights = buildStudyInsights({
       summary: binary, question: null, coveragePercent: 12,
       groups: [{ name: "A", participants: 6, positives: 30, total: 70 }, { name: "B", participants: 6, positives: 28, total: 70 }],
-      topSplit: { key: "1", text: "A caption", gap: 0.3, highGroup: "A", lowGroup: "B", highRate: 0.6, lowRate: 0.3, likelyReal: false, totalInteractions: 20 },
     });
     assert.equal(insights[1].title, "Audiences respond similarly");
-    assert.match(insights[2].detail, /could be chance/);
-    assert.equal(insights[3].tone, "warn");
+    assert.equal(insights[2].tone, "warn");
+    assert.ok(!insights.some((insight) => /divisive/i.test(insight.title)), "the split caption has its own cards");
   });
   it("returns a single warning for studies without data", () => {
-    assert.deepEqual(buildStudyInsights({ summary: summary(), question: null, coveragePercent: 0, groups: [], topSplit: null }).map((i) => i.tone), ["warn"]);
+    assert.deepEqual(buildStudyInsights({ summary: summary(), question: null, coveragePercent: 0, groups: [] }).map((i) => i.tone), ["warn"]);
   });
 });
 
@@ -267,5 +268,56 @@ describe("humorLensHref", () => {
   });
   it("drops cleared and default values and unknown parameters", () => {
     assert.equal(humorLensHref("?q=x&quality=clean&utm=1&hidden=1", { q: "  ", quality: "all", hidden: null }), "/reports/humorlens");
+  });
+});
+
+describe("disambiguateStudyNames", () => {
+  it("adds date and size only to repeated names", () => {
+    const names = disambiguateStudyNames([
+      { id: 5, name: "Extra Credit", start: "2026-02-09T15:00:00Z", captions: 270 },
+      { id: 7, name: "Extra Credit", start: "2026-02-17T15:00:00Z", captions: 100 },
+      { id: 122, name: "Multi Person Scene Sad Girl 4", start: "2026-10-11T00:00:00Z", captions: 22 },
+    ]);
+    assert.equal(names.get(5), "Extra Credit · Feb 9 · 270 captions");
+    assert.equal(names.get(7), "Extra Credit · Feb 17 · 100 captions");
+    assert.equal(names.get(122), "Multi Person Scene Sad Girl 4");
+  });
+  it("falls back to year, then study ID, when date and size still collide", () => {
+    const names = disambiguateStudyNames([
+      { id: 1, name: "Pilot", start: "2025-03-01T12:00:00Z", captions: 10 },
+      { id: 2, name: "Pilot", start: "2026-03-01T12:00:00Z", captions: 10 },
+      { id: 3, name: "Pilot", start: "2026-03-01T12:00:00Z", captions: 10 },
+    ]);
+    assert.equal(names.get(1), "Pilot · Mar 1, 2025 · 10 captions");
+    assert.equal(names.get(2), "Pilot · Mar 1, 2026 · 10 captions · #2");
+    assert.equal(new Set(names.values()).size, 3);
+  });
+});
+
+describe("splitSmallGroups", () => {
+  const group = (name: string, participants: number) => ({ name, participants, positives: participants, total: participants * 4 });
+  it("combines two or more small groups into one Other total", () => {
+    const result = splitSmallGroups([group("CS", 90), group("Art", 2), group("Music", 3)], (g) => g.participants < 5);
+    assert.deepEqual(result.main.map((g) => g.name), ["CS"]);
+    assert.deepEqual(result.other, { groups: 2, participants: 5, positives: 5, total: 20 });
+  });
+  it("leaves a single small group as itself", () => {
+    const result = splitSmallGroups([group("CS", 90), group("Art", 2)], (g) => g.participants < 5);
+    assert.equal(result.other, null);
+    assert.equal(result.main.length, 2);
+  });
+});
+
+describe("flavorResults", () => {
+  it("compares each flavor with the study's other flavors", () => {
+    const results = flavorResults([
+      { flavorId: 1, positives: 60, total: 100 }, { flavorId: 1, positives: 55, total: 100 },
+      { flavorId: 2, positives: 20, total: 100 }, { flavorId: 2, positives: 25, total: 100 },
+    ]);
+    assert.deepEqual(results.map((r) => [r.flavorId, r.captions, r.verdict]), [[1, 2, "higher"], [2, 2, "lower"]]);
+    assert.equal(results[0].rate, 0.575);
+  });
+  it("gives no verdict when there is only one flavor", () => {
+    assert.equal(flavorResults([{ flavorId: null, positives: 1, total: 2 }])[0].verdict, "same");
   });
 });

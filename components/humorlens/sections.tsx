@@ -5,7 +5,8 @@ import {
   type CaptionView,
   type GroupView,
 } from "@/components/humorlens/types";
-import { STUDY_FORMATS, type Insight, type QualityFlag, type StudyFormat, type VoteSummary } from "@/utils/humorlens";
+import type { Flavor } from "@/utils/humorlens-data";
+import { STUDY_FORMATS, type FlavorResult, type Insight, type QualityFlag, type StudyFormat, type VoteSummary } from "@/utils/humorlens";
 
 export const pct = (value: number | null | undefined, digits = 1) => (value === null || value === undefined ? "—" : `${(100 * value).toFixed(digits)}%`);
 
@@ -72,12 +73,18 @@ export function FindingStrip(props: {
         <FindingTile label="Liked it most" tone="text-emerald-700 dark:text-emerald-300" value={`${best.name}`} rate={best.rate} note={`${best.participants} people · ${verdictNote(best)}`}/>
         <FindingTile label="Liked it least" tone="text-rose-700 dark:text-rose-300" value={`${worst.name}`} rate={worst.rate} note={`${worst.participants} people · ${verdictNote(worst)}`}/>
       </> : <div className="rounded-2xl bg-white/70 p-4 text-sm md:col-span-2 dark:bg-white/5">Not enough survey answers to compare audiences{props.question ? ` by “${props.question.replace(/\?$/, "")}”` : ""}: each group needs at least 5 people. Try another question.</div>}
-      {topSplit ? <div className="flex gap-3 rounded-2xl bg-white/70 p-3 dark:bg-white/5">
-        <CaptionImage url={topSplit.imageUrl} alt={topSplit.imageAlt} caption={topSplit.text} className="h-20 w-20"/>
-        <div className="min-w-0 text-sm">
-          <p className="text-[11px] font-semibold uppercase tracking-wide opacity-70">Biggest audience split</p>
-          <p className="mt-0.5 line-clamp-2 font-medium">“{topSplit.text}”</p>
-          <p className="mt-1 text-xs"><span className="text-emerald-700 dark:text-emerald-300">{topSplit.highGroup} {pct(topSplit.highRate, 0)}</span> vs <span className="text-rose-700 dark:text-rose-300">{topSplit.lowGroup} {pct(topSplit.lowRate, 0)}</span> · {topSplit.likelyReal ? "beyond chance" : "could be chance"} · <a href="#splits" className="underline">all splits ↓</a></p>
+      {topSplit ? <div className="rounded-2xl bg-white/70 p-3 text-sm dark:bg-white/5">
+        <p className="text-[11px] font-semibold uppercase tracking-wide opacity-70">Biggest audience split</p>
+        <div className="mt-1.5 flex flex-wrap items-end gap-x-4 gap-y-1">
+          <div className="w-40 shrink-0">
+            <CaptionImage url={topSplit.imageUrl} alt={topSplit.imageAlt} caption={topSplit.text} className="h-24 w-40"/>
+            <p className="mt-1 line-clamp-3 text-xs font-medium">“{topSplit.text}”</p>
+          </div>
+          <div className="min-w-0 flex-1 space-y-0.5 pb-1 text-xs">
+            <p className="flex justify-between gap-2"><span className="truncate">{topSplit.highGroup}</span><strong className="text-emerald-700 dark:text-emerald-300">{pct(topSplit.highRate, 0)}</strong></p>
+            <p className="flex justify-between gap-2"><span className="truncate">{topSplit.lowGroup}</span><strong className="text-rose-700 dark:text-rose-300">{pct(topSplit.lowRate, 0)}</strong></p>
+            <p className="opacity-75">{topSplit.likelyReal ? "beyond chance" : "could be chance"} · <a href="#splits" className="underline">all splits ↓</a></p>
+          </div>
         </div>
       </div> : <div className="rounded-2xl bg-white/70 p-4 text-sm dark:bg-white/5">No caption has enough responses in two groups to compare yet.</div>}
     </div>
@@ -139,25 +146,35 @@ export function VoteBar({ summary, compact = false }: { summary: VoteSummary; co
   </div>;
 }
 
+function GroupBar({ group, overall, x, unit }: { group: GroupView; overall: number | null; x: (value: number) => string; unit: string }) {
+  const note = group.verdict === "higher" ? "▲ higher than the rest" : group.verdict === "lower" ? "▼ lower than the rest" : group.isUnknown ? "no survey answer" : group.isOther ? "combined, not judged" : group.small ? "too few people to judge" : "in line with the rest";
+  return <li className={group.isUnknown || group.isOther ? "opacity-75" : ""}>
+    <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+      <span className="font-medium">{group.name}{group.small && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-normal text-amber-900">small group</span>}</span>
+      <span><strong className="tabular-nums">{pct(group.rate)}</strong> <span className={`ml-1 text-xs ${group.verdict === "higher" ? "text-emerald-700" : group.verdict === "lower" ? "text-rose-700" : "app-muted"}`}>{note}</span></span>
+    </div>
+    <div className="relative mt-1.5 h-4 rounded-full bg-black/5">
+      {overall !== null && <div className="absolute inset-y-[-3px] w-px bg-foreground/40" style={{ left: x(overall) }} title={`Everyone: ${pct(overall)}`}/>}
+      <div className={`absolute inset-y-0 left-0 rounded-full ${group.isOther ? "bg-stone-400" : "bg-gradient-to-r from-indigo-500 to-teal-500"}`} style={{ width: x(group.rate ?? 0) }}/>
+      {group.interval && <div className="absolute top-1/2 h-[2px] -translate-y-1/2 bg-foreground/70" style={{ left: x(group.interval.low), width: `calc(${x(group.interval.high)} - ${x(group.interval.low)})` }}/>}
+    </div>
+    <p className="app-muted mt-1 text-xs">{group.participants} participants · {group.positives.toLocaleString("en-US")} / {group.total.toLocaleString("en-US")} {unit}{group.didntGetIt !== null ? ` · didn’t get it ${pct(group.didntGetIt)}` : ""}</p>
+  </li>;
+}
+
 /** Horizontal bars with 95% intervals, and a plain-language verdict against the rest of the audience. */
-export function GroupChart({ groups, overall, rateLabel, unit }: { groups: GroupView[]; overall: number | null; rateLabel: string; unit: string }) {
+export function GroupChart({ groups, smallGroups = [], overall, rateLabel, unit }: { groups: GroupView[]; smallGroups?: GroupView[]; overall: number | null; rateLabel: string; unit: string }) {
   if (!groups.length) return <p className="app-muted mt-4 text-sm">No participant activity recorded for this study.</p>;
-  const max = Math.min(1, Math.max(0.05, ...groups.map((group) => group.interval?.high ?? group.rate ?? 0)) * 1.1);
+  const max = Math.min(1, Math.max(0.05, ...[...groups, ...smallGroups].map((group) => group.interval?.high ?? group.rate ?? 0)) * 1.1);
   const x = (value: number) => `${(100 * value) / max}%`;
   return <div className="mt-4">
     <div className="app-muted mb-2 flex justify-between text-[11px]"><span>0%</span><span>{rateLabel} (line = 95% range)</span><span>{Math.round(100 * max)}%</span></div>
-    <ul className="space-y-3">{groups.map((group) => <li key={group.name} className={group.isUnknown ? "opacity-70" : ""}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-        <span className="font-medium">{group.name}{group.small && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-normal text-amber-900">small group</span>}</span>
-        <span><strong className="tabular-nums">{pct(group.rate)}</strong> <span className={`ml-1 text-xs ${group.verdict === "higher" ? "text-emerald-700" : group.verdict === "lower" ? "text-rose-700" : "app-muted"}`}>{group.verdict === "higher" ? "▲ higher than the rest" : group.verdict === "lower" ? "▼ lower than the rest" : group.isUnknown ? "no survey answer" : group.small ? "too few people to judge" : "in line with the rest"}</span></span>
-      </div>
-      <div className="relative mt-1.5 h-4 rounded-full bg-black/5">
-        {overall !== null && <div className="absolute inset-y-[-3px] w-px bg-foreground/40" style={{ left: x(overall) }} title={`Everyone: ${pct(overall)}`}/>}
-        <div className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-indigo-500 to-teal-500" style={{ width: x(group.rate ?? 0) }}/>
-        {group.interval && <div className="absolute top-1/2 h-[2px] -translate-y-1/2 bg-foreground/70" style={{ left: x(group.interval.low), width: `calc(${x(group.interval.high)} - ${x(group.interval.low)})` }}/>}
-      </div>
-      <p className="app-muted mt-1 text-xs">{group.participants} participants · {group.positives.toLocaleString("en-US")} / {group.total.toLocaleString("en-US")} {unit}{group.didntGetIt !== null ? ` · didn’t get it ${pct(group.didntGetIt)}` : ""}</p>
-    </li>)}</ul>
+    <ul className="space-y-3">{groups.map((group) => <GroupBar key={group.name} group={group} overall={overall} x={x} unit={unit}/>)}</ul>
+    {smallGroups.length > 0 && <details className="mt-3 rounded-xl border border-dashed border-[var(--border)] px-3 py-2">
+      <summary className="app-muted cursor-pointer text-sm">Show the {smallGroups.length} small groups inside “Other”</summary>
+      <p className="app-muted mt-2 text-xs">Each has fewer than 5 people, so none gets a verdict. Read them as anecdotes.</p>
+      <ul className="mt-3 space-y-3">{smallGroups.map((group) => <GroupBar key={group.name} group={group} overall={overall} x={x} unit={unit}/>)}</ul>
+    </details>}
     {overall !== null && <p className="app-muted mt-3 text-xs">Vertical line: everyone ({pct(overall)}). “Higher/lower than the rest” means the gap is larger than chance would usually produce (two-proportion test, 95%).</p>}
   </div>;
 }
@@ -165,7 +182,9 @@ export function GroupChart({ groups, overall, rateLabel, unit }: { groups: Group
 export function SplitCaptionCards({ captions }: { captions: CaptionView[] }) {
   if (!captions.length) return null;
   return <div className="mt-3 grid gap-3 md:grid-cols-3">{captions.map((caption) => <div key={caption.key} className="app-card rounded-2xl p-4">
-    <div className="flex gap-3"><CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text} className="h-24 w-24"/><p className="font-medium">“{caption.text}”</p></div>
+    <CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text} className="h-44 w-full"/>
+    <p className="mt-2 font-medium">“{caption.text}”</p>
+    <FlavorChip flavor={caption.flavor}/>
     <div className="mt-3 space-y-1 text-sm">
       <p className="flex justify-between"><span>{caption.highGroup}</span><strong className="text-emerald-700">{pct(caption.highRate, 0)}</strong></p>
       <p className="flex justify-between"><span>{caption.lowGroup}</span><strong className="text-rose-700">{pct(caption.lowRate, 0)}</strong></p>
@@ -177,10 +196,59 @@ export function SplitCaptionCards({ captions }: { captions: CaptionView[] }) {
 export function CaptionTable({ captions, groupNames, cells, unit, minCell = MIN_CAPTION_CELL_DEFAULT }: { captions: CaptionView[]; groupNames: string[]; cells: Map<string, Record<string, { interactions: number; likes: number }>>; unit: string; minCell?: number }) {
   return <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="app-muted border-y border-[var(--border)] bg-black/5 text-xs uppercase"><tr><th className="px-5 py-3">Caption</th><th className="px-3 py-3">Gap</th>{groupNames.map((name) => <th key={name} className="px-3 py-3">{name}</th>)}</tr></thead>
     <tbody>{captions.map((caption) => { const row = cells.get(caption.key) ?? {}; return <tr key={caption.key} className="border-b border-[var(--border)]">
-      <td className="max-w-md px-5 py-3"><div className="flex items-center gap-3"><CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text}/><p className="font-medium">{caption.text}</p></div></td>
+      <td className="max-w-xs px-5 py-3"><CaptionImage url={caption.imageUrl} alt={caption.imageAlt} caption={caption.text} className="h-24 w-36"/><p className="mt-1.5 font-medium">{caption.text}</p><FlavorChip flavor={caption.flavor}/></td>
       <td className="px-3 py-3">{caption.gap === null ? <span className="app-muted">—</span> : <><strong>{Math.round(100 * caption.gap)} pts</strong>{caption.likelyReal && <span className="block text-[11px] text-emerald-700">beyond chance</span>}</>}</td>
       {groupNames.map((name) => { const stat = row[name]; const thin = !stat || stat.interactions < minCell; return <td key={name} className={`px-3 py-3 ${thin ? "opacity-45" : ""}`}>{stat ? <><strong>{(100 * stat.likes / stat.interactions).toFixed(0)}%</strong><span className="app-muted block text-xs">n={stat.interactions} {unit}</span></> : "—"}</td>; })}
     </tr>; })}</tbody></table></div>;
+}
+
+function FlavorChip({ flavor }: { flavor: string | null }) {
+  return flavor ? <span className="mt-1 inline-block rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[11px] text-violet-900" title="Humor flavor that generated this caption">{flavor}</span> : null;
+}
+
+/**
+ * "Which prompt made these captions?" Humor flavors are the prompt recipes behind captions, so this
+ * links a study's results back to what a researcher can change. When a study has no flavor links,
+ * it says so and why, instead of leaving the researcher to guess.
+ */
+export function FlavorPanel({ results, flavors, error, captionCount, rateLabel, unit }: { results: FlavorResult[]; flavors: Map<number, Flavor>; error?: string; captionCount: number; rateLabel: string; unit: string }) {
+  const linked = results.filter((result) => result.flavorId !== null);
+  const unlinked = results.find((result) => result.flavorId === null);
+  return <section id="flavors" className="mt-10 scroll-mt-6">
+    <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">What made these captions</p>
+    <h2 className="mt-1 text-2xl font-semibold">Humor flavors and prompts</h2>
+    {error && <p className="mt-3 rounded-lg bg-amber-100 p-3 text-sm text-amber-950">Flavor details could not be fully loaded: {error}</p>}
+    {!linked.length ? <div className="app-panel mt-4 rounded-2xl p-5 text-sm">
+      <p className="font-medium">No humor flavor or prompt is recorded for this study.</p>
+      <p className="app-muted mt-1">None of its {captionCount} captions is linked to a caption request, humor flavor or prompt chain in the database, so HumorLens can’t tell which prompt produced them. Captions generated through the caption pipeline carry that link; these were added to the study without it. Studies from spring and summer 2026 do record their flavors: try one of those to compare flavors side by side.</p>
+    </div> : <div className="app-panel mt-4 overflow-hidden rounded-2xl">
+      <p className="app-muted px-5 py-4 text-sm">{linked.length > 1 ? `This study mixes ${linked.length} flavors. Each is compared with the study’s other flavors (95% test, all audiences combined).` : "All linked captions in this study came from one flavor."}{unlinked ? ` ${unlinked.captions} caption${unlinked.captions === 1 ? " has" : "s have"} no flavor recorded.` : ""}</p>
+      <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">{linked.map((result) => {
+        const flavor = flavors.get(result.flavorId!);
+        return <li key={result.flavorId} className="grid gap-3 px-5 py-4 md:grid-cols-[1.4fr_0.6fr]">
+          <div className="min-w-0">
+            <p className="font-mono text-sm font-semibold">{flavor?.slug ?? `Flavor #${result.flavorId}`}</p>
+            {flavor?.description && <p className="app-muted mt-0.5 text-sm">{flavor.description}</p>}
+            {flavor && flavor.steps.length > 0 && <>
+              <ol className="mt-2 flex flex-wrap items-center gap-1 text-xs">{flavor.steps.map((step, index) => <li key={index} className="flex items-center gap-1">{index > 0 && <span aria-hidden="true" className="app-muted">→</span>}<span className="rounded-full bg-black/5 px-2 py-0.5">{index + 1}. {step.title || "Step"}{step.model ? <span className="app-muted"> · {step.model}</span> : null}</span></li>)}</ol>
+              <details className="mt-2 text-xs"><summary className="app-muted cursor-pointer">Show prompts</summary>
+                <div className="mt-2 space-y-3">{flavor.steps.map((step, index) => <div key={index}>
+                  <p className="font-semibold">{index + 1}. {step.title || "Step"}{step.model ? ` (${step.model})` : ""}</p>
+                  {step.systemPrompt && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-black/5 p-2 font-mono text-[11px]"><span className="app-muted">System: </span>{step.systemPrompt}</pre>}
+                  {step.userPrompt && <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-black/5 p-2 font-mono text-[11px]"><span className="app-muted">User: </span>{step.userPrompt}</pre>}
+                </div>)}</div>
+              </details>
+            </>}
+          </div>
+          <div className="text-sm md:text-right">
+            <p><strong className="text-xl tabular-nums">{pct(result.rate)}</strong> <span className="app-muted">{rateLabel}</span></p>
+            <p className={`text-xs ${result.verdict === "higher" ? "text-emerald-700" : result.verdict === "lower" ? "text-rose-700" : "app-muted"}`}>{linked.length < 2 && !unlinked ? "only flavor in this study" : result.verdict === "higher" ? "▲ better than the other flavors" : result.verdict === "lower" ? "▼ worse than the other flavors" : "in line with the other flavors"}</p>
+            <p className="app-muted text-xs">{result.captions} captions · {result.positives.toLocaleString("en-US")} / {result.total.toLocaleString("en-US")} {unit}{result.interval ? ` · 95% range ${pct(result.interval.low, 0)}–${pct(result.interval.high, 0)}` : ""}</p>
+          </div>
+        </li>;
+      })}</ul>
+    </div>}
+  </section>;
 }
 
 /** Side-by-side answer to "how is this different from the original LOL Report?" */

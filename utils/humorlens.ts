@@ -58,6 +58,28 @@ export function formatStudyDisplayName(study: StudyNameSource, maxLength = 60): 
   return titled.length > maxLength ? `${titled.slice(0, maxLength - 1).trimEnd()}…` : titled;
 }
 
+/**
+ * Makes names that occur more than once unique by adding the start date and the number of captions,
+ * e.g. "Extra Credit · Feb 9 · 270 captions". Adds the year, then the study ID, only if still needed.
+ */
+export function disambiguateStudyNames(studies: { id: number; name: string; start: string | null; captions: number | null }[]): Map<number, string> {
+  const result = new Map(studies.map((study) => [study.id, study.name]));
+  const countBy = (names: Map<number, string>) => {
+    const counts = new Map<string, number>();
+    for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return counts;
+  };
+  const duplicated = countBy(result);
+  const date = (iso: string, year: boolean) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}), timeZone: "UTC" });
+  const label = (study: (typeof studies)[number], year: boolean) => [study.name, study.start ? date(study.start, year) : null, study.captions ? `${study.captions} caption${study.captions === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ");
+  for (const study of studies) if ((duplicated.get(study.name) ?? 0) > 1) result.set(study.id, label(study, false));
+  let counts = countBy(result);
+  for (const study of studies) if ((counts.get(result.get(study.id)!) ?? 0) > 1 && (duplicated.get(study.name) ?? 0) > 1) result.set(study.id, label(study, true));
+  counts = countBy(result);
+  for (const study of studies) if ((counts.get(result.get(study.id)!) ?? 0) > 1) result.set(study.id, `${result.get(study.id)} · #${study.id}`);
+  return result;
+}
+
 // ---- Study formats ------------------------------------------------------------------------
 
 /** Per-study totals, as returned by the `humorlens_study_summary` view or computed from events. */
@@ -284,14 +306,14 @@ const pct = (value: number) => `${Math.round(100 * value)}%`;
 
 /**
  * Plain-language "at a glance" findings for the selected study, so a returning researcher sees
- * what matters without reading every table. Returns at most four insights, most useful first.
+ * what matters without reading every table. Returns at most three insights, most useful first.
+ * The most divisive caption is not repeated here: it has its own cards (with images) below.
  */
 export function buildStudyInsights(input: {
   summary: StudySummary;
   question: string | null;
   coveragePercent: number;
   groups: InsightGroup[];
-  topSplit: (CaptionDivergence & { text: string }) | null;
 }): Insight[] {
   const insights: Insight[] = [];
   const format = classifyStudyFormat(input.summary);
@@ -325,18 +347,10 @@ export function buildStudyInsights(input: {
     });
   }
 
-  if (input.topSplit && input.topSplit.gap !== null && input.topSplit.highRate !== null && input.topSplit.lowRate !== null) {
-    insights.push({
-      tone: input.topSplit.likelyReal ? "good" : "info",
-      title: "Most divisive caption",
-      detail: `“${input.topSplit.text.length > 90 ? `${input.topSplit.text.slice(0, 89)}…` : input.topSplit.text}” — ${pct(input.topSplit.highRate)} ${input.topSplit.highGroup} vs ${pct(input.topSplit.lowRate)} ${input.topSplit.lowGroup}${input.topSplit.likelyReal ? "" : " (small sample, could be chance)"}.`,
-    });
-  }
-
   if (input.coveragePercent < LOW_COVERAGE_PERCENT && input.summary.participants > 0) {
     insights.push({ tone: "warn", title: `Only ${Math.round(input.coveragePercent)}% answered the survey`, detail: "Audience comparisons describe a small part of who took part. Read group results as hints, not conclusions." });
   }
-  return insights.slice(0, 4);
+  return insights.slice(0, 3);
 }
 
 // ---- Event analysis for one study ---------------------------------------------------------
@@ -473,4 +487,45 @@ export function humorLensHref(currentSearch: string, overrides: Partial<Record<H
   }
   const query = next.toString();
   return `${HUMORLENS_PATH}${query ? `?${query}` : ""}${hash ? `#${hash}` : ""}`;
+}
+
+// ---- Small audience groups ------------------------------------------------------------------
+
+/**
+ * Splits audience groups into those big enough to judge and the rest, and combines the rest into
+ * one "Other" total so charts lead with groups that can carry a conclusion.
+ */
+export function splitSmallGroups<T extends { participants: number; positives: number; total: number }>(groups: T[], isSmall: (group: T) => boolean) {
+  const main = groups.filter((group) => !isSmall(group));
+  const small = groups.filter(isSmall);
+  const other = small.length < 2 ? null : small.reduce((sum, group) => ({ groups: sum.groups + 1, participants: sum.participants + group.participants, positives: sum.positives + group.positives, total: sum.total + group.total }), { groups: 0, participants: 0, positives: 0, total: 0 });
+  // A single small group is shown as itself: an "Other (1)" row would hide its name for nothing.
+  return { main: other ? main : groups, small: other ? small : [], other };
+}
+
+// ---- Humor flavors --------------------------------------------------------------------------
+
+export type FlavorResult = { flavorId: number | null; captions: number; positives: number; total: number; rate: number | null; interval: { low: number; high: number } | null; verdict: "higher" | "lower" | "same" };
+
+/**
+ * Headline rate per humor flavor within one study, compared with the study's other flavors.
+ * Captions without a flavor are reported under `flavorId: null`.
+ */
+export function flavorResults(captions: { flavorId: number | null; positives: number; total: number }[]): FlavorResult[] {
+  const byFlavor = new Map<number | null, { captions: number; positives: number; total: number }>();
+  for (const caption of captions) {
+    const current = byFlavor.get(caption.flavorId) ?? { captions: 0, positives: 0, total: 0 };
+    byFlavor.set(caption.flavorId, { captions: current.captions + 1, positives: current.positives + caption.positives, total: current.total + caption.total });
+  }
+  const all = [...byFlavor.values()].reduce((sum, flavor) => ({ positives: sum.positives + flavor.positives, total: sum.total + flavor.total }), { positives: 0, total: 0 });
+  return [...byFlavor.entries()].map(([flavorId, flavor]) => {
+    const rest = { positives: all.positives - flavor.positives, total: all.total - flavor.total };
+    const test = byFlavor.size > 1 ? compareRates(flavor, rest) : null;
+    return {
+      flavorId, ...flavor,
+      rate: flavor.total ? flavor.positives / flavor.total : null,
+      interval: wilsonInterval(flavor.positives, flavor.total),
+      verdict: !test?.likelyReal ? "same" as const : (test.difference ?? 0) > 0 ? "higher" as const : "lower" as const,
+    };
+  }).sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
 }

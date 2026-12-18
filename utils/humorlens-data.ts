@@ -141,14 +141,14 @@ export async function loadDemographics(db: Db, questionId: number | undefined, p
   return { questions, question, answers, respondents };
 }
 
-export type CaptionDetails = { text: string; imageUrl: string | null; imageAlt: string | null };
+export type CaptionDetails = { text: string; imageUrl: string | null; imageAlt: string | null; flavorId: number | null };
 
 /** Caption text plus the image each caption was written for (captions are jokes about a picture). */
 export async function loadCaptions(db: Db, captionIds: string[]): Promise<Map<string, CaptionDetails>> {
   const chunk = <T,>(ids: T[]) => Array.from({ length: Math.ceil(ids.length / ID_CHUNK) }, (_, index) => ids.slice(index * ID_CHUNK, index * ID_CHUNK + ID_CHUNK));
   const captions = (await inBatches(chunk(captionIds).map((ids) => async () => {
-    const { data } = await db.from("captions").select("id,content,image_id").in("id", ids);
-    return (data ?? []) as { id: string; content: string | null; image_id: string | null }[];
+    const { data } = await db.from("captions").select("id,content,image_id,humor_flavor_id").in("id", ids);
+    return (data ?? []) as { id: string; content: string | null; image_id: string | null; humor_flavor_id: number | string | null }[];
   }))).flat();
   const imageIds = [...new Set(captions.map((caption) => caption.image_id).filter((id): id is string => Boolean(id)))];
   // Images are a nice-to-have: if they can't be read, captions still show as text.
@@ -160,6 +160,36 @@ export async function loadCaptions(db: Db, captionIds: string[]): Promise<Map<st
   return new Map(captions.map((caption) => {
     const image = caption.image_id ? imageById.get(caption.image_id) : undefined;
     const url = image?.url && /^https:\/\//.test(image.url) ? image.url : null;
-    return [caption.id, { text: caption.content ?? "", imageUrl: url, imageAlt: image?.image_description?.slice(0, 300) || null }];
+    return [caption.id, { text: caption.content ?? "", imageUrl: url, imageAlt: image?.image_description?.slice(0, 300) || null, flavorId: caption.humor_flavor_id === null ? null : Number(caption.humor_flavor_id) }];
   }));
+}
+
+export type FlavorStep = { order: number; title: string | null; model: string | null; systemPrompt: string | null; userPrompt: string | null };
+export type Flavor = { id: number; slug: string; description: string | null; steps: FlavorStep[] };
+
+/**
+ * Humor flavors (the prompt recipes that generated captions) with their visible prompt steps.
+ * Returns `error` instead of throwing so the rest of the analysis still renders.
+ */
+export async function loadFlavors(db: Db, flavorIds: number[]): Promise<{ flavors: Map<number, Flavor>; error?: string }> {
+  const flavors = new Map<number, Flavor>();
+  if (!flavorIds.length) return { flavors };
+  const [{ data: flavorData, error: flavorError }, { data: stepData, error: stepError }] = await Promise.all([
+    db.from("humor_flavors").select("id,slug,description").in("id", flavorIds),
+    db.from("humor_flavor_steps").select("id,humor_flavor_id,order_by,description,llm_model_id,llm_system_prompt,llm_user_prompt,is_hidden").in("humor_flavor_id", flavorIds).order("id"),
+  ]);
+  if (flavorError) return { flavors, error: flavorError.message };
+  type StepRow = { humor_flavor_id: number | string; order_by: number | string | null; description: string | null; llm_model_id: number | string | null; llm_system_prompt: string | null; llm_user_prompt: string | null; is_hidden: boolean | string | null };
+  const steps = stepError ? [] : ((stepData ?? []) as StepRow[]).filter((step) => step.is_hidden !== true && step.is_hidden !== "t" && step.is_hidden !== "true");
+  const modelIds = [...new Set(steps.map((step) => step.llm_model_id).filter((id) => id !== null).map(Number))];
+  const { data: modelData } = modelIds.length ? await db.from("llm_models").select("id,name").in("id", modelIds) : { data: [] };
+  const modelName = new Map(((modelData ?? []) as { id: number | string; name: string }[]).map((model) => [Number(model.id), model.name]));
+  for (const flavor of (flavorData ?? []) as { id: number | string; slug: string; description: string | null }[]) {
+    flavors.set(Number(flavor.id), { id: Number(flavor.id), slug: flavor.slug, description: flavor.description?.trim() || null, steps: [] });
+  }
+  for (const step of steps) {
+    flavors.get(Number(step.humor_flavor_id))?.steps.push({ order: Number(step.order_by ?? 0), title: step.description, model: step.llm_model_id === null ? null : modelName.get(Number(step.llm_model_id)) ?? null, systemPrompt: step.llm_system_prompt, userPrompt: step.llm_user_prompt });
+  }
+  for (const flavor of flavors.values()) flavor.steps.sort((a, b) => a.order - b.order);
+  return { flavors, error: stepError?.message };
 }
